@@ -4,14 +4,14 @@ import { obtenerProductos as obtenerLocales } from '../data/productosDB';
 
 /**
  * Servicio de comunicación con la API de Productos del backend Spring Boot.
- * Endpoints utilizados:
- *   GET    /api/productos
- *   POST   /api/productos       (ADMIN o VENDEDOR)
- *   PUT    /api/productos/{id}  (ADMIN o VENDEDOR)
- *   DELETE /api/productos/{id}  (ADMIN o VENDEDOR)
+ * Endpoints utilizados (versión estándar /api/v1):
+ *   GET    /api/v1/productos
+ *   POST   /api/v1/productos       (ADMIN o VENDEDOR)
+ *   PUT    /api/v1/productos/{id}  (ADMIN o VENDEDOR)
+ *   DELETE /api/v1/productos/{id}  (ADMIN o VENDEDOR)
  */
 
-const PRODUCTOS = '/api/productos';
+const PRODUCTOS = '/api/v1/productos';
 
 // Nombre visible de cada categoría. En la base de datos se guarda el id (ej: "cuadradas").
 export const CATEGORIAS = [
@@ -84,16 +84,24 @@ export const mensajeDeError = (error, porDefecto) => {
 // Llamadas a la API
 // ---------------------------------------------------------------------------
 
-export const listarProductos = async () =>
-  (await http.get(PRODUCTOS)).data.map(productoAVista);
+/**
+ * Marca el origen de cada producto para que la interfaz pueda distinguir
+ * datos reales del servidor ("backend") de un respaldo local ("local").
+ */
+export const conOrigen = (lista, origen) =>
+  (lista || []).map((producto) => ({ ...producto, origen }));
 
-// Consulta el catálogo desde el backend con respaldo local si el servidor está apagado
+export const listarProductos = async () =>
+  conOrigen((await http.get(PRODUCTOS)).data.map(productoAVista), 'backend');
+
+// Consulta el catálogo desde el backend con respaldo local si el servidor está apagado.
+// El respaldo se marca con origen: 'local' para que nunca se confunda con datos del servidor.
 export const obtenerProductos = async () => {
   try {
     return await listarProductos();
   } catch {
     console.warn('Usando datos locales (Backend apagado o en test)');
-    return obtenerLocales();
+    return conOrigen(obtenerLocales(), 'local');
   }
 };
 

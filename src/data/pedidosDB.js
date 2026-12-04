@@ -22,6 +22,19 @@ const limpiarCodigo = (codigo) => (codigo || '').trim().toUpperCase();
 //Guarda la lista completa de pedidos en localStorage
 const guardarPedidos = (pedidos) => guardarLista(STORAGE_KEY, pedidos);
 
+// Indica si un pedido solo existe en este navegador y aún no fue confirmado
+// por el backend. La interfaz usa esta marca para no mostrarlo como oficial.
+export const esPedidoLocal = (pedido) => {
+  if (
+    pedido?.backend === true ||
+    pedido?.origen === 'backend' ||
+    pedido?.confirmadoEnServidor === true
+  ) {
+    return false;
+  }
+  return true;
+};
+
 //Genera un código de seguimiento que no esté repetido (PMS-2026-XXXX)
 const generarCodigo = (pedidos) => {
   let codigo;
@@ -73,6 +86,36 @@ export const obtenerPedidosPorEmail = (email) => {
   return obtenerPedidos().filter((p) => normalizarEmail(p.cliente?.email) === emailLimpio);
 };
 
+// Combina los pedidos confirmados del backend con los que solo existen en el
+// navegador, sin repetir un pedido que ya fue sincronizado (mismo backendId o código).
+export const combinarPedidos = (pedidosServidor = [], pedidosLocales = []) => {
+  const clavesServidor = new Set();
+
+  pedidosServidor.forEach((pedido) => {
+    if (pedido?.backendId != null) clavesServidor.add(`backend:${pedido.backendId}`);
+    if (pedido?.id != null) clavesServidor.add(`backend:${pedido.id}`);
+    if (pedido?.codigoSeguimiento) {
+      clavesServidor.add(`codigo:${limpiarCodigo(pedido.codigoSeguimiento)}`);
+    }
+  });
+
+  const localesSinDuplicar = pedidosLocales.filter((pedido) => {
+    if (!esPedidoLocal(pedido)) return false;
+    if (pedido?.backendId != null && clavesServidor.has(`backend:${pedido.backendId}`)) {
+      return false;
+    }
+    if (
+      pedido?.codigoSeguimiento &&
+      clavesServidor.has(`codigo:${limpiarCodigo(pedido.codigoSeguimiento)}`)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  return [...pedidosServidor, ...localesSinDuplicar];
+};
+
 //=====================================================================
 //CREATE (Crear)
 //=====================================================================
@@ -90,8 +133,15 @@ export const crearPedido = (datos) => {
   const codigoRecibido = limpiarCodigo(datos.codigoSeguimiento);
   const codigoLibre = codigoRecibido && !pedidos.some((p) => p.codigoSeguimiento === codigoRecibido);
 
+  const confirmadoEnServidor = datos.confirmadoEnServidor === true;
+
   const nuevoPedido = {
     ...datos,
+    // Un pedido creado con crearPedido() nace como local/pendiente salvo que
+    // explícitamente se indique que ya fue confirmado por el backend.
+    confirmadoEnServidor,
+    origen: datos.origen || (confirmadoEnServidor ? 'backend' : 'local'),
+    pendienteSincronizacion: datos.pendienteSincronizacion ?? !confirmadoEnServidor,
     codigoSeguimiento: codigoLibre ? codigoRecibido : generarCodigo(pedidos),
     folio: siguienteFolio(pedidos),
     fecha: new Date().toISOString(),
@@ -127,6 +177,33 @@ export const actualizarEstadoPedido = (codigo, etapa) => {
 
   pedidos[indice] = { ...pedidos[indice], etapa: numEtapa, estadoNombre: ETAPAS_PEDIDO[numEtapa] };
   guardarPedidos(pedidos);
+
+  return { ok: true, pedido: pedidos[indice] };
+};
+
+// Marca un pedido local como confirmado por el backend antes de eliminarlo.
+// Si por algún motivo no se puede borrar del navegador, deja de mostrarse como
+// pendiente y no se duplica con el pedido real que ya existe en la API.
+export const marcarPedidoSincronizado = (codigo, remoto = {}) => {
+  const pedidos = obtenerPedidos();
+  const indice = pedidos.findIndex((p) => p.codigoSeguimiento === limpiarCodigo(codigo));
+
+  if (indice === -1) {
+    return { ok: false, error: 'Pedido no encontrado.' };
+  }
+
+  pedidos[indice] = {
+    ...pedidos[indice],
+    confirmadoEnServidor: true,
+    origen: 'backend',
+    pendienteSincronizacion: false,
+    backendId: remoto.id ?? pedidos[indice].backendId,
+    folio: remoto.folio ?? pedidos[indice].folio,
+  };
+
+  if (!guardarPedidos(pedidos)) {
+    return { ok: false, error: 'No se pudo actualizar el pedido local.' };
+  }
 
   return { ok: true, pedido: pedidos[indice] };
 };
