@@ -5,6 +5,11 @@ export const Boleta = ({ pedido, setVistaActual }) => {
 
   const { cliente, items, totalPagar, subtotal, descuentoMonto, descuentoTorta = 0, costoDespacho, montoNeto, iva, codigoSeguimiento, folio, fecha } = pedido;
 
+  // La boleta oficial solo se muestra si el backend confirmó el pedido.
+  const confirmadoEnServidor =
+    pedido.confirmadoEnServidor === true || pedido.backend === true;
+  const esPendiente = !confirmadoEnServidor;
+
   const handleImprimir = () => {
     window.print();
   };
@@ -33,9 +38,13 @@ export const Boleta = ({ pedido, setVistaActual }) => {
       {/* ENCABEZADO SUPERIOR Y BOTONES DE ACCIÓN */}
       <div className="boleta-top-header">
         <div>
-          <h2 className="titulo-boleta-script">Comprobante Oficial de Compra</h2>
+          <h2 className="titulo-boleta-script">
+            {esPendiente ? 'Comprobante Pendiente de Confirmación' : 'Comprobante Oficial de Compra'}
+          </h2>
           <p className="subtitulo-boleta">
-            Tu pedido fue registrado en el taller de repostería. Puedes imprimir o guardar tu boleta.
+            {esPendiente
+              ? 'Este comprobante no tiene validez oficial: el pedido no fue registrado en el servidor.'
+              : 'Tu pedido fue registrado en el taller de repostería. Puedes imprimir o guardar tu boleta.'}
           </p>
         </div>
 
@@ -54,7 +63,27 @@ export const Boleta = ({ pedido, setVistaActual }) => {
 
       {/* COMPROBANTE OFICIAL / BOLETA */}
       <div className="boleta-card-exact">
-        
+
+        {esPendiente && (
+          <div
+            role="alert"
+            style={{
+              border: '2px dashed #c0392b',
+              backgroundColor: '#f8d7da',
+              color: '#721c24',
+              padding: '12px 16px',
+              marginBottom: '18px',
+              borderRadius: '6px',
+              textAlign: 'center',
+              fontWeight: 'bold',
+              fontSize: '13px',
+              letterSpacing: '0.3px'
+            }}
+          >
+            ⚠️ COMPROBANTE PENDIENTE — SIN VALIDEZ OFICIAL NI REGISTRO EN EL SERVIDOR
+          </div>
+        )}
+
         {/* CABECERA DE LA EMPRESA Y DATOS SII */}
         <div className="boleta-company-row">
           <div className="boleta-company-info">
@@ -66,9 +95,14 @@ export const Boleta = ({ pedido, setVistaActual }) => {
 
           <div className="boleta-sii-box">
             <div>RUT: 76.543.210-K</div>
-            <strong className="boleta-tipo-title">BOLETA ELECTRÓNICA</strong>
-            <div>N.º {String(folio).padStart(6, '0')}</div>
-            <div>SII - SANTIAGO ORIENTE</div>
+            <strong className="boleta-tipo-title">
+              {esPendiente ? 'COMPROBANTE PENDIENTE' : 'BOLETA ELECTRÓNICA'}
+            </strong>
+            <div>
+              {esPendiente ? 'N.º provisional ' : 'N.º '}
+              {String(folio).padStart(6, '0')}
+            </div>
+            {!esPendiente && <div>SII - SANTIAGO ORIENTE</div>}
           </div>
         </div>
 
@@ -158,13 +192,25 @@ export const Boleta = ({ pedido, setVistaActual }) => {
 
         {/* PIE Y TIMBRE ELECTRÓNICO S.I.I. */}
         <div className="boleta-sii-footer">
-          <p className="sii-note-title">Timbre Electrónico S.I.I.</p>
-          <p className="sii-note-desc">Res. 99 de 2014 - Verifique documento en www.sii.cl</p>
-          <p className="sii-note-desc">La boleta electrónica constituye comprobante válido de compra y garantía de elaboración artesanal fresca.</p>
+          <p className="sii-note-title">
+            {esPendiente ? 'Comprobante sin validez oficial' : 'Timbre Electrónico S.I.I.'}
+          </p>
+          <p className="sii-note-desc">
+            {esPendiente
+              ? 'Documento generado localmente. No corresponde a una boleta electrónica ni a una compra confirmada en el servidor.'
+              : 'Res. 99 de 2014 - Verifique documento en www.sii.cl'}
+          </p>
+          <p className="sii-note-desc">
+            {esPendiente
+              ? 'El pedido sigue pendiente de sincronización. Consérvalo solo como referencia hasta que el servidor lo confirme.'
+              : 'La boleta electrónica constituye comprobante válido de compra y garantía de elaboración artesanal fresca.'}
+          </p>
 
           <div className="barcode-mock-box">
             <div className="barcode-lines">||||| | |||| || ||||| |||</div>
-            <div className="barcode-code-text">{codigoSeguimiento}-VAL-SII</div>
+            <div className="barcode-code-text">
+              {esPendiente ? `SIN VALIDEZ - ${codigoSeguimiento}` : `${codigoSeguimiento}-VAL-SII`}
+            </div>
           </div>
         </div>
 

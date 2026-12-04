@@ -159,7 +159,7 @@ export const buscarPedidoEnBackend = async (texto) => {
 // (src/data/productos.js) a los IDs reales de la base de datos.
 // ---------------------------------------------------------------------------
 
-const PRODUCTOS = '/api/productos';
+const PRODUCTOS = '/api/v1/productos';
 
 // Normaliza el nombre para comparar sin importar mayúsculas ni espacios extra
 const normalizarNombre = (nombre) =>

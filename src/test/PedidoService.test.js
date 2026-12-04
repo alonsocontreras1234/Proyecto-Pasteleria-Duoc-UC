@@ -144,7 +144,7 @@ describe('PedidoService - conexión con la API de pedidos', () => {
       descuentoAplicado: 10,
     });
 
-    expect(http.get).toHaveBeenNthCalledWith(1, '/api/productos');
+    expect(http.get).toHaveBeenNthCalledWith(1, '/api/v1/productos');
     expect(http.post).toHaveBeenNthCalledWith(
       1,
       '/api/pedidos',

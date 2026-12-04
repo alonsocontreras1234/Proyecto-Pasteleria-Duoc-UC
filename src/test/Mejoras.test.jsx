@@ -91,7 +91,7 @@ describe('Torta gratis Duoc UC - una vez por año', () => {
     expect(screen.queryByLabelText(/Canjear mi torta gratis/)).not.toBeInTheDocument();
   });
 
-  it('Debe anotar el canje en la cuenta al confirmar la compra', async () => {
+  it('Debe anotar el canje y mostrar un comprobante pendiente si el backend no confirma', async () => {
     localStorage.setItem('usuario_mil_sabores', JSON.stringify(usuarioDuoc()));
     localStorage.setItem('carrito_mil_sabores', JSON.stringify(carritoConTorta));
     render(<App />);
@@ -101,7 +101,9 @@ describe('Torta gratis Duoc UC - una vez por año', () => {
     fireEvent.click(screen.getByLabelText(/Canjear mi torta gratis/));
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar y Pagar Pedido' }));
 
-    expect(await screen.findByText('Comprobante Oficial de Compra')).toBeInTheDocument();
+    // Sin confirmación del backend nunca se muestra la boleta oficial.
+    expect(await screen.findByText('Comprobante Pendiente de Confirmación')).toBeInTheDocument();
+    expect(screen.queryByText('Comprobante Oficial de Compra')).not.toBeInTheDocument();
     expect(screen.getByText('Torta gratis Duoc UC:')).toBeInTheDocument();
     expect(usuarioDuoc().tortaCanjeadaAnio).toBe(new Date().getFullYear());
   });
