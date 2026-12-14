@@ -176,7 +176,7 @@ describe('Panel de Administración - Órdenes', () => {
 });
 
 describe('Panel de Vendedor - Restricción de acceso', () => {
-  it('Solo muestra Productos y Órdenes sin Dashboard ni Usuarios ni botón Eliminar', async () => {
+  it('Solo muestra Productos (sin crear, editar ni eliminar) y Órdenes de solo lectura', async () => {
     listarPedidosConDetalles.mockResolvedValue([
       {
         id: 2,
@@ -200,8 +200,17 @@ describe('Panel de Vendedor - Restricción de acceso', () => {
     expect(screen.queryByText(/Dashboard/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Usuarios/)).not.toBeInTheDocument();
 
+    // En Productos: ve listado y botón Detalle, pero NO Crear, Editar ni Eliminar
+    expect(await screen.findByText('Productos (16)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Nuevo producto|Crear/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Editar' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Eliminar' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Detalle' })).toHaveLength(16);
+
+    // En Órdenes: ve listado y boleta, pero NO selector de estado ni Eliminar
     fireEvent.click(screen.getByText(/Órdenes y Boletas/));
     expect(await screen.findByText('Luis Soto')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Estado del pedido PED-0002')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Eliminar' })).not.toBeInTheDocument();
   });
 });

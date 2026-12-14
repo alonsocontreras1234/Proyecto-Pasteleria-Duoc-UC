@@ -16,7 +16,7 @@ const SECCIONES = [
 // Panel de Administración: menú lateral + la sección elegida
 // ADMIN accede a todo; VENDEDOR solo ve Productos y Órdenes
 export const AdminPanel = ({ usuario }) => {
-  const esVendedor = usuario?.rol === 'vendedor';
+  const esVendedor = String(usuario?.rol || '').toLowerCase() === 'vendedor';
   const seccionesVisibles = esVendedor
     ? SECCIONES.filter((s) => s.id === 'productos' || s.id === 'ordenes')
     : SECCIONES;
@@ -29,7 +29,7 @@ export const AdminPanel = ({ usuario }) => {
         <h2>{esVendedor ? 'Panel de Vendedor' : 'Panel de Administración'}</h2>
         <p className="text-muted">
           {esVendedor
-            ? 'Consulta y gestiona el catálogo de productos y las órdenes de Pastelería Mil Sabores.'
+            ? 'Consulta el catálogo de productos y las órdenes de Pastelería Mil Sabores.'
             : 'Gestiona los productos, usuarios y pedidos de Pastelería Mil Sabores.'}
         </p>
       </div>
@@ -59,7 +59,7 @@ export const AdminPanel = ({ usuario }) => {
         {/* CONTENIDO DE LA SECCIÓN */}
         <Col xs={12} lg={9}>
           {!esVendedor && seccion === 'dashboard' && <AdminDashboard onIrA={setSeccion} />}
-          {seccion === 'productos' && <AdminProductos />}
+          {seccion === 'productos' && <AdminProductos esVendedor={esVendedor} />}
           {!esVendedor && seccion === 'usuarios' && <AdminUsuarios usuarioActual={usuario} />}
           {seccion === 'ordenes' && <AdminOrdenes esVendedor={esVendedor} />}
         </Col>

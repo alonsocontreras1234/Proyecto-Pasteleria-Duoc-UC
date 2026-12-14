@@ -10,17 +10,20 @@ import {
 } from '../../services/ProductoService';
 import { ProductoForm } from './ProductoForm';
 
-// Administración de productos: listar, buscar, crear, editar y eliminar
-// Usa la API REST del backend (/api/productos) a través de ProductoService
-export const AdminProductos = () => {
+// Administración de productos: listar, buscar, crear, editar y eliminar (solo ADMIN).
+// VENDEDOR tiene vista de solo lectura (listado y detalle).
+export const AdminProductos = ({ esVendedor = false }) => {
   const [productos, setProductos] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [busqueda, setBusqueda] = useState('');
   const [mensaje, setMensaje] = useState(null); // { tipo: 'success' | 'danger', texto }
 
-  // Ventana modal para crear o editar un producto
+  // Ventana modal para crear o editar un producto (solo ADMIN)
   const [mostrarForm, setMostrarForm] = useState(false);
   const [productoEditando, setProductoEditando] = useState(null);
+
+  // Ventana modal de solo lectura para ver detalle del producto
+  const [productoDetalle, setProductoDetalle] = useState(null);
 
   // Pide la lista de productos al backend
   const cargarProductos = () =>
@@ -40,6 +43,8 @@ export const AdminProductos = () => {
       )
       .finally(() => setCargando(false));
   }, []);
+
+  const usandoRespaldoLocal = productos.some((p) => p.origen === 'local');
 
   // Combina las categorías fijas con cualquier categoría extra que venga desde la BD
   const categorias = [...CATEGORIAS];
@@ -127,8 +132,16 @@ export const AdminProductos = () => {
       <Card.Body>
         <div className="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
           <h4 className="mb-0">Productos ({productos.length})</h4>
-          <Button variant="primary" onClick={abrirNuevo}>+ Nuevo producto</Button>
+          {!esVendedor && (
+            <Button variant="primary" onClick={abrirNuevo}>+ Nuevo producto</Button>
+          )}
         </div>
+
+        {usandoRespaldoLocal && (
+          <Alert variant="warning" className="py-2 small">
+            Aviso: Mostrando catálogo desde respaldo local (sin conexión con el servidor).
+          </Alert>
+        )}
 
         <Form.Control
           type="search"
@@ -164,8 +177,24 @@ export const AdminProductos = () => {
                 <td className="text-end">${Number(p.precio || 0).toLocaleString('es-CL')}</td>
                 <td className="text-end">{p.stock}</td>
                 <td className="text-end text-nowrap">
-                  <Button variant="secondary" size="sm" className="me-2" onClick={() => abrirEditar(p)}>Editar</Button>
-                  <Button variant="danger" size="sm" onClick={() => handleEliminar(p)}>Eliminar</Button>
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    className={!esVendedor ? 'me-2' : ''}
+                    onClick={() => setProductoDetalle(p)}
+                  >
+                    Detalle
+                  </Button>
+                  {!esVendedor && (
+                    <>
+                      <Button variant="secondary" size="sm" className="me-2" onClick={() => abrirEditar(p)}>
+                        Editar
+                      </Button>
+                      <Button variant="danger" size="sm" onClick={() => handleEliminar(p)}>
+                        Eliminar
+                      </Button>
+                    </>
+                  )}
                 </td>
               </tr>
             ))}
@@ -183,19 +212,39 @@ export const AdminProductos = () => {
         </Table>
       </Card.Body>
 
-      <Modal show={mostrarForm} onHide={() => setMostrarForm(false)} size="lg" centered>
+      {/* MODAL CREAR / EDITAR (solo ADMIN) */}
+      {!esVendedor && (
+        <Modal show={mostrarForm} onHide={() => setMostrarForm(false)} size="lg" centered>
+          <Modal.Header closeButton>
+            <Modal.Title>{productoEditando ? 'Editar producto' : 'Nuevo producto'}</Modal.Title>
+          </Modal.Header>
+          <Modal.Body>
+            <ProductoForm
+              key={productoEditando?.id || 'nuevo'}
+              productoInicial={productoEditando}
+              categorias={categorias}
+              onGuardar={handleGuardar}
+              onCancelar={() => setMostrarForm(false)}
+            />
+          </Modal.Body>
+        </Modal>
+      )}
+
+      {/* MODAL DETALLE DE PRODUCTO (solo lectura) */}
+      <Modal show={!!productoDetalle} onHide={() => setProductoDetalle(null)} centered>
         <Modal.Header closeButton>
-          <Modal.Title>{productoEditando ? 'Editar producto' : 'Nuevo producto'}</Modal.Title>
+          <Modal.Title>Detalle del producto</Modal.Title>
         </Modal.Header>
-        <Modal.Body>
-          <ProductoForm
-            key={productoEditando?.id || 'nuevo'}
-            productoInicial={productoEditando}
-            categorias={categorias}
-            onGuardar={handleGuardar}
-            onCancelar={() => setMostrarForm(false)}
-          />
-        </Modal.Body>
+        {productoDetalle && (
+          <Modal.Body>
+            <p className="mb-1"><strong>Código:</strong> {productoDetalle.codigo}</p>
+            <p className="mb-1"><strong>Nombre:</strong> {productoDetalle.nombre}</p>
+            <p className="mb-1"><strong>Categoría:</strong> {productoDetalle.categoriaNombre || productoDetalle.categoria}</p>
+            <p className="mb-1"><strong>Precio:</strong> ${Number(productoDetalle.precio || 0).toLocaleString('es-CL')}</p>
+            <p className="mb-1"><strong>Stock disponible:</strong> {productoDetalle.stock} unidades</p>
+            <p className="mb-0"><strong>Descripción:</strong> {productoDetalle.descripcion || 'Sin descripción.'}</p>
+          </Modal.Body>
+        )}
       </Modal>
     </Card>
   );
