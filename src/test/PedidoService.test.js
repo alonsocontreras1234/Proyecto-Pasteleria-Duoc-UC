@@ -4,8 +4,9 @@ import {
   listarPedidos,
   cambiarEstado,
   buscarPedidoEnBackend,
-  crearPedidoCompleto,
   crearPedidoDesdeCarrito,
+  checkoutAVista,
+  esErrorDeConexion,
   pedidoAVista,
 } from '../services/PedidoService';
 
@@ -103,60 +104,64 @@ describe('PedidoService - conexión con la API de pedidos', () => {
     expect(http.get).not.toHaveBeenCalled();
   });
 
-  it('No debe crear la cabecera si un producto no existe en el backend', async () => {
-    await expect(
-      crearPedidoCompleto({
-        usuarioId: 1,
-        carrito: [{ cantidad: 1 }],
-        direccionDespacho: 'Av. Providencia 1234',
-        metodoPago: 'EFECTIVO',
-        resolverProductoId: () => null,
-      })
-    ).rejects.toThrow(/no existen en el catálogo/);
-
-    expect(http.post).not.toHaveBeenCalled();
-  });
-
-  it('Debe crear el pedido del checkout resolviendo productos por nombre', async () => {
-    // 1) catálogo, 2) pedido creado, 3) detalles finales
-    http.get
-      .mockResolvedValueOnce({
-        data: [
-          { id: 5, nombre: 'Torta Cuadrada de Chocolate' },
-          { id: 9, nombre: 'Empanada de Manzana' },
-        ],
-      })
-      .mockResolvedValueOnce({ data: { id: 21, estado: 'PENDIENTE', total: 93000 } })
-      .mockResolvedValueOnce({ data: [] });
-
-    http.post
-      .mockResolvedValueOnce({ data: { id: 21 } }) // cabecera
-      .mockResolvedValueOnce({ data: [{ id: 100 }, { id: 101 }] }); // lote de líneas
+  it('Debe enviar todo el carrito al checkout atómico /api/v1/pedidos/checkout', async () => {
+    http.get.mockResolvedValueOnce({
+      data: [
+        { id: 5, nombre: 'Torta Cuadrada de Chocolate', stock: 10 },
+        { id: 9, nombre: 'Empanada de Manzana', stock: 10 },
+      ],
+    });
+    http.post.mockResolvedValueOnce({ data: { pedidoId: 21, total: 93000 } });
 
     const resultado = await crearPedidoDesdeCarrito({
-      usuarioId: 2,
       carrito: [
-        { nombre: 'torta cuadrada de chocolate', cantidad: 2, dedicatoria: 'Feliz cumpleaños' },
+        { nombre: 'torta cuadrada de chocolate', cantidad: 2, dedicatoria: ' Feliz cumpleaños ' },
         { nombre: 'EMPANADA DE MANZANA', cantidad: 1 },
       ],
-      direccionDespacho: 'Av. Providencia 1234',
-      metodoPago: 'EFECTIVO',
-      descuentoAplicado: 10,
+      tipoEntrega: 'despacho',
+      direccionDespacho: 'Av. Siempre Viva 123',
+      metodoPago: 'efectivo',
+      cupon: 'FELICES50',
     });
 
-    expect(http.get).toHaveBeenNthCalledWith(1, '/api/productos');
-    expect(http.post).toHaveBeenNthCalledWith(
-      1,
-      '/api/pedidos',
-      expect.objectContaining({ usuarioId: 2, descuentoAplicado: 10, metodoPago: 'EFECTIVO' })
-    );
-    // Todo el carrito va en una sola llamada a /lote, con la dedicatoria de cada línea
-    expect(http.post).toHaveBeenNthCalledWith(2, '/api/detalle-pedidos/lote', [
-      { pedidoId: 21, productoId: 5, cantidad: 2, dedicatoria: 'Feliz cumpleaños' },
-      { pedidoId: 21, productoId: 9, cantidad: 1, dedicatoria: null },
-    ]);
-    expect(http.post).toHaveBeenCalledTimes(2);
-    expect(resultado.codigoSeguimiento).toBe('PED-0021');
+    expect(http.get).toHaveBeenNthCalledWith(1, '/api/v1/productos');
+    // Una sola llamada: cabecera, líneas y stock se guardan juntos en el backend
+    expect(http.post).toHaveBeenCalledTimes(1);
+    expect(http.post).toHaveBeenCalledWith('/api/v1/pedidos/checkout', {
+      tipoEntrega: 'DESPACHO',
+      direccionDespacho: 'Av. Siempre Viva 123',
+      metodoPago: 'EFECTIVO',
+      cupon: 'FELICES50',
+      canjearTortaCumpleanos: false,
+      items: [
+        { productoId: 5, cantidad: 2, dedicatoria: 'Feliz cumpleaños' },
+        { productoId: 9, cantidad: 1, dedicatoria: null },
+      ],
+    });
+    expect(resultado.total).toBe(93000);
+  });
+
+  it('No debe enviar precios, porcentajes ni totales aunque el navegador los tenga', async () => {
+    http.get.mockResolvedValueOnce({
+      data: [{ id: 5, codigo: 'TC001', nombre: 'Torta Cuadrada de Chocolate', stock: 10 }],
+    });
+    http.post.mockResolvedValueOnce({ data: { pedidoId: 22 } });
+
+    // Datos manipulados: precio $1, 90 % de descuento y total $1
+    await crearPedidoDesdeCarrito({
+      carrito: [{ codigo: 'TC001', nombre: 'x', cantidad: 1, precio: 1, subtotal: 1 }],
+      tipoEntrega: 'retiro',
+      metodoPago: 'TARJETA',
+      descuentoAplicado: 90,
+      porcentajeDescuento: 90,
+      totalPagar: 1,
+    });
+
+    const enviado = http.post.mock.calls[0][1];
+    const texto = JSON.stringify(enviado);
+    expect(texto).not.toMatch(/precio|descuento|total|subtotal|porcentaje/i);
+    expect(enviado.tipoEntrega).toBe('RETIRO');
+    expect(enviado.direccionDespacho).toBeNull();
   });
 
   it('Debe avisar qué productos del carrito faltan en el catálogo del backend', async () => {
@@ -164,53 +169,45 @@ describe('PedidoService - conexión con la API de pedidos', () => {
       data: [{ id: 1, nombre: 'Torta Mil Hojas Manjar' }],
     });
 
-    await expect(
-      crearPedidoDesdeCarrito({
-        usuarioId: 2,
-        carrito: [{ nombre: 'Torta Cuadrada de Chocolate', cantidad: 1 }],
-        direccionDespacho: 'Av. Providencia 1234',
-        metodoPago: 'EFECTIVO',
-      })
-    ).rejects.toThrow(/Torta Cuadrada de Chocolate/);
+    const promesa = crearPedidoDesdeCarrito({
+      carrito: [{ nombre: 'Torta Cuadrada de Chocolate', cantidad: 1 }],
+      direccionDespacho: 'Av. Providencia 1234',
+      metodoPago: 'EFECTIVO',
+    });
 
+    await expect(promesa).rejects.toThrow(/Torta Cuadrada de Chocolate/);
+    // Es un error de datos, no de conexión: no se guarda como pedido offline
+    await expect(promesa.catch((e) => esErrorDeConexion(e))).resolves.toBe(false);
     expect(http.post).not.toHaveBeenCalled();
   });
 
   it('Debe priorizar el código del producto sobre el nombre', async () => {
-    http.get
-      .mockResolvedValueOnce({
-        data: [
-          { id: 5, codigo: 'TC001', nombre: 'Torta Cuadrada de Chocolate', stock: 10 },
-          { id: 8, codigo: 'TC009', nombre: 'Torta Cuadrada de Chocolate', stock: 10 },
-        ],
-      })
-      .mockResolvedValueOnce({ data: { id: 30, estado: 'PENDIENTE', total: 45000 } })
-      .mockResolvedValueOnce({ data: [] });
-
-    http.post
-      .mockResolvedValueOnce({ data: { id: 30 } })
-      .mockResolvedValueOnce({ data: [{ id: 200 }] });
+    http.get.mockResolvedValueOnce({
+      data: [
+        { id: 5, codigo: 'TC001', nombre: 'Torta Cuadrada de Chocolate', stock: 10 },
+        { id: 8, codigo: 'TC009', nombre: 'Torta Cuadrada de Chocolate', stock: 10 },
+      ],
+    });
+    http.post.mockResolvedValueOnce({ data: { pedidoId: 30 } });
 
     await crearPedidoDesdeCarrito({
-      usuarioId: 2,
       carrito: [{ codigo: 'tc001', nombre: 'otro nombre', cantidad: 1 }],
       direccionDespacho: 'Av. Providencia 1234',
       metodoPago: 'EFECTIVO',
     });
 
-    expect(http.post).toHaveBeenNthCalledWith(2, '/api/detalle-pedidos/lote', [
-      { pedidoId: 30, productoId: 5, cantidad: 1, dedicatoria: null },
+    expect(http.post.mock.calls[0][1].items).toEqual([
+      { productoId: 5, cantidad: 1, dedicatoria: null },
     ]);
   });
 
-  it('No debe crear el pedido si un producto no tiene stock suficiente', async () => {
+  it('No debe llamar al checkout si el catálogo muestra stock insuficiente', async () => {
     http.get.mockResolvedValueOnce({
       data: [{ id: 5, codigo: 'TC001', nombre: 'Torta Cuadrada de Chocolate', stock: 1 }],
     });
 
     await expect(
       crearPedidoDesdeCarrito({
-        usuarioId: 2,
         carrito: [{ codigo: 'TC001', nombre: 'Torta Cuadrada de Chocolate', cantidad: 2 }],
         direccionDespacho: 'Av. Providencia 1234',
         metodoPago: 'EFECTIVO',
@@ -220,24 +217,55 @@ describe('PedidoService - conexión con la API de pedidos', () => {
     expect(http.post).not.toHaveBeenCalled();
   });
 
-  it('Debe borrar la cabecera si el lote falla (por ejemplo, sin stock en el servidor)', async () => {
+  it('Debe propagar el 409 del servidor cuando el stock cambió (no queda nada que borrar)', async () => {
     http.get.mockResolvedValueOnce({
       data: [{ id: 5, codigo: 'TC001', nombre: 'Torta Cuadrada de Chocolate', stock: 10 }],
     });
-    http.post
-      .mockResolvedValueOnce({ data: { id: 40 } })
-      .mockRejectedValueOnce({ response: { status: 409, data: { error: 'Stock insuficiente' } } });
-    http.delete.mockResolvedValueOnce({});
+    const error409 = { response: { status: 409, data: { error: 'Stock insuficiente de Torta' } } };
+    http.post.mockRejectedValueOnce(error409);
 
     await expect(
       crearPedidoDesdeCarrito({
-        usuarioId: 2,
         carrito: [{ codigo: 'TC001', nombre: 'Torta Cuadrada de Chocolate', cantidad: 1 }],
         direccionDespacho: 'Av. Providencia 1234',
         metodoPago: 'EFECTIVO',
       })
     ).rejects.toMatchObject({ response: { status: 409 } });
 
-    expect(http.delete).toHaveBeenCalledWith('/api/pedidos/40');
+    expect(esErrorDeConexion(error409)).toBe(false);
+    // El backend hace rollback: el frontend ya no borra cabeceras a mano
+    expect(http.delete).not.toHaveBeenCalled();
+  });
+
+  it('Solo un error sin respuesta del servidor cuenta como error de conexión', () => {
+    expect(esErrorDeConexion({ message: 'Network Error' })).toBe(true);
+    expect(esErrorDeConexion({ response: { status: 400 } })).toBe(false);
+  });
+
+  it('checkoutAVista usa los montos del backend y deriva neto + IVA = total', () => {
+    const vista = checkoutAVista(
+      {
+        pedidoId: 12,
+        codigoSeguimiento: 'PED-0012',
+        estado: 'PENDIENTE',
+        tipoEntrega: 'DESPACHO',
+        direccionDespacho: 'Los Aromos 45',
+        subtotal: 64480,
+        porcentajeDescuento: 50,
+        descuentoMonto: 32240,
+        descuentoTorta: 0,
+        costoDespacho: 2500,
+        total: 34740,
+        lineas: [{ productoId: 2, nombre: 'Selva Negra', cantidad: 2, precioUnitario: 24990, subtotal: 49980 }],
+      },
+      { nombre: 'Marta', rut: '15.345.678-K' }
+    );
+
+    expect(vista.confirmadoEnServidor).toBe(true);
+    expect(vista.totalPagar).toBe(34740);
+    expect(vista.montoNeto + vista.iva).toBe(34740);
+    expect(vista.folio).toBe(12);
+    expect(vista.cliente).toMatchObject({ nombre: 'Marta', direccion: 'Los Aromos 45' });
+    expect(vista.items[0]).toMatchObject({ nombre: 'Selva Negra', precio: 24990, subtotal: 49980 });
   });
 });

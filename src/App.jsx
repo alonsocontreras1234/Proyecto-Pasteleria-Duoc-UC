@@ -12,7 +12,7 @@ import { Footer } from './components/Footer';
 import { CarritoModal } from './components/CarritoModal';
 import { AdminPanel } from './components/admin/AdminPanel';
 import { crearPedido } from './data/pedidosDB';
-import { crearPedidoDesdeCarrito } from './services/PedidoService';
+import { crearPedidoDesdeCarrito, checkoutAVista, esErrorDeConexion } from './services/PedidoService';
 import usuarioService from './services/UsuarioService';
 import { actualizarUsuario } from './data/db';
 
@@ -169,68 +169,83 @@ export default function App() {
     let avisoBackend = '';
     let registradoEnBackend = false;
 
-    // 1. Si hay una sesión real (no invitado), registrar el pedido en el backend.
+    // 1. Si hay una sesión real (no invitado), el backend registra la compra
+    //    completa en una sola transacción y calcula los montos.
     if (usuario?.id && !usuario.esInvitado) {
       try {
-        const remoto = await crearPedidoDesdeCarrito({
-          usuarioId: usuario.id,
+        const respuesta = await crearPedidoDesdeCarrito({
           carrito: datosPedido.items,
-          direccionDespacho:
-            datosPedido.tipoEntrega === 'retiro'
-              ? 'Retiro en tienda - Av. Providencia 1234'
-              : datosPedido.cliente.direccion,
+          tipoEntrega: datosPedido.tipoEntrega,
+          direccionDespacho: datosPedido.cliente.direccion,
           metodoPago: datosPedido.metodoPago || 'EFECTIVO',
-          descuentoAplicado: datosPedido.porcentajeDescuento || 0,
+          cupon: datosPedido.cupon,
+          canjearTortaCumpleanos: datosPedido.canjearTorta,
         });
 
         registradoEnBackend = true;
-        // La boleta usa los montos del checkout, pero el folio y el código
-        // de seguimiento son los reales del backend.
+        // La boleta usa los montos confirmados por el backend, no los del navegador
         pedido = {
-          ...datosPedido,
-          backendId: remoto.id,
-          folio: remoto.folio ?? remoto.id,
-          codigoSeguimiento: remoto.codigoSeguimiento,
-          fecha: remoto.fecha || new Date().toISOString(),
-          etapa: remoto.etapa,
-          estadoNombre: remoto.estadoNombre,
+          ...checkoutAVista(respuesta, datosPedido.cliente),
+          totalEstimado: datosPedido.totalPagar,
         };
       } catch (error) {
-        const detalle = error?.response?.data;
         const status = error?.response?.status;
-        const mensajeServidor =
-          (typeof detalle === 'string' && detalle) ||
-          detalle?.error ||
-          detalle?.message;
 
-        if (status === 401) {
-          avisoBackend =
-            'Tu sesión expiró o no está autenticada en el servidor. Cierra sesión, vuelve a entrar y repite el pedido.';
-        } else if (status === 403) {
-          avisoBackend =
-            'El servidor rechazó el pedido porque la cuenta no tiene permiso. Inicia sesión con una cuenta válida.';
-        } else {
-          avisoBackend =
-            mensajeServidor ||
-            error?.message ||
-            'No se pudo registrar el pedido en el servidor.';
+        // El servidor respondió con un error (sin stock, datos inválidos, sin permiso):
+        // no se guarda nada y Checkout muestra el mensaje para que el cliente corrija.
+        if (!esErrorDeConexion(error)) {
+          const detalle = error?.response?.data;
+          const mensajeServidor =
+            (typeof detalle === 'string' && detalle) || detalle?.error || detalle?.message;
+
+          if (status === 401) {
+            throw new Error('Tu sesión expiró. Cierra sesión, vuelve a entrar y repite el pedido.', { cause: error });
+          }
+          if (status === 403) {
+            throw new Error('El servidor rechazó el pedido porque la cuenta no tiene permiso.', { cause: error });
+          }
+          throw new Error(mensajeServidor || error?.message || 'No se pudo registrar el pedido.', { cause: error });
         }
+
+        // Backend apagado o sin conexión: el pedido queda pendiente en este navegador
+        avisoBackend =
+          'No se pudo conectar con el servidor (error de conexión). Verifica que el backend esté disponible.';
       }
     }
 
-    // 2. Si no se pudo registrar en el backend, se guarda en este navegador
-    //    para mantener el respaldo offline sin duplicar en el historial.
+    // 2. Invitado o sin conexión: el pedido queda pendiente y guardado solo en
+    //    este navegador. Nunca se presenta como confirmado.
     if (!registradoEnBackend) {
-      const res = crearPedido(datosPedido);
+      const res = crearPedido({
+        ...datosPedido,
+        confirmadoEnServidor: false,
+        origen: 'local',
+        pendienteSincronizacion: true,
+        estadoPedido: 'PENDIENTE_SIN_CONEXION',
+      });
       if (!res.ok) throw new Error(res.error);
       pedido = res.pedido;
 
-      if (!usuario?.id) {
+      if (usuario?.esInvitado) {
         avisoBackend =
-          'El pedido se guardó en este navegador. Tu sesión no tiene el ID del backend (puede ser una sesión antigua): cierra sesión, vuelve a entrar y repite el pedido para que quede registrado en la base de datos.';
+          'Estás comprando como invitado, por lo que el pedido no se registró en el servidor. Quedó guardado solo en este navegador y pendiente de confirmación. Tus productos siguen en el carrito.';
+      } else if (!usuario?.id) {
+        avisoBackend =
+          'No se pudo registrar en el servidor porque tu sesión no tiene el ID del backend (puede ser una sesión antigua). El pedido quedó pendiente de confirmación y guardado solo en este navegador. Tus productos siguen en el carrito: cierra sesión, vuelve a entrar y repite la compra para confirmarlo.';
       } else if (avisoBackend) {
-        avisoBackend = `No se pudo registrar en el servidor: ${avisoBackend} El pedido se guardó en este navegador.`;
+        avisoBackend = `No se pudo registrar en el servidor: ${avisoBackend} El pedido quedó pendiente de confirmación y guardado solo en este navegador; no se envió a la base de datos. Tus productos siguen en el carrito.`;
+      } else {
+        avisoBackend =
+          'No se pudo conectar con el servidor. El pedido quedó pendiente de confirmación y guardado solo en este navegador; no se envió a la base de datos. Tus productos siguen en el carrito.';
       }
+
+      pedido = {
+        ...pedido,
+        confirmadoEnServidor: false,
+        origen: 'local',
+        pendienteSincronizacion: true,
+        estadoPedido: 'PENDIENTE_SIN_CONEXION',
+      };
     }
 
     if (avisoBackend) pedido = { ...pedido, avisoBackend };
@@ -242,7 +257,9 @@ export default function App() {
       const actualizado = actualizarUsuario(usuario.email, { tortaCanjeadaAnio: new Date().getFullYear() });
       if (actualizado.ok) setUsuario(actualizado.usuario);
     }
-    setCarrito([]);
+    // El carrito solo se vacía cuando el backend confirmó el pedido. Si quedó
+    // pendiente, se conserva para que el usuario pueda reintentar la compra.
+    if (registradoEnBackend) setCarrito([]);
     setVistaActual('boleta');
   };
 

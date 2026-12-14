@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import usuarioService from '../services/UsuarioService';
 import { actualizarUsuario } from '../data/db';
-import { obtenerPedidosPorEmail, eliminarPedido } from '../data/pedidosDB';
+import {
+  obtenerPedidosPorEmail,
+  eliminarPedido,
+  combinarPedidos,
+  esPedidoLocal,
+  marcarPedidoSincronizado,
+} from '../data/pedidosDB';
 import { listarPedidosDeUsuarioConDetalles, crearPedidoDesdeCarrito } from '../services/PedidoService';
 import { calcularBeneficios } from '../utils/validations';
 
@@ -69,14 +75,19 @@ export const Perfil = ({ usuario, onLogin, onLogout, onInvitado, avisoSesion = '
     setAvisoSync(null);
 
     try {
+      // El backend recalcula precios y descuentos; solo se envía lo que compró
       const remoto = await crearPedidoDesdeCarrito({
-        usuarioId: usuario.id,
         carrito: pedidoLocal.items || [],
+        tipoEntrega: pedidoLocal.tipoEntrega || 'despacho',
         direccionDespacho: pedidoLocal.cliente?.direccion || 'Sin dirección registrada',
         metodoPago: pedidoLocal.metodoPago || 'EFECTIVO',
-        descuentoAplicado: pedidoLocal.porcentajeDescuento || 0,
+        cupon: pedidoLocal.cupon || '',
       });
 
+      // Se marca como confirmado antes de borrar el respaldo local. Si el
+      // borrado fallara, combinarPedidos ya no lo mostrará como pendiente ni
+      // lo duplicará con el pedido real de la API.
+      marcarPedidoSincronizado(pedidoLocal.codigoSeguimiento, { id: remoto.pedidoId, folio: remoto.pedidoId });
       eliminarPedido(pedidoLocal.codigoSeguimiento);
       const actualizados = await listarPedidosDeUsuarioConDetalles(usuario.id);
       setPedidosServidor(actualizados);
@@ -229,22 +240,37 @@ export const Perfil = ({ usuario, onLogin, onLogout, onInvitado, avisoSesion = '
 
   // VISTA DE PERFIL AUTENTICADO (CUANDO TIENE UNA CUENTA REGISTRADA)
   if (usuario && !usuario.esInvitado) {
-    // Pedidos del backend + pedidos locales guardados en el navegador
-    const pedidosLocales = obtenerPedidosPorEmail(usuario.email);
-    const misPedidos = [...pedidosServidor, ...pedidosLocales];
+    // Pedidos confirmados por el backend + pedidos que solo existen en el
+    // navegador. combinarPedidos evita duplicados si ya fueron sincronizados.
+    const pedidosLocales = obtenerPedidosPorEmail(usuario.email).filter(esPedidoLocal);
+    const misPedidos = combinarPedidos(pedidosServidor, pedidosLocales);
     const pedidosEnCamino = misPedidos.filter(p => p.etapa < 4 && p.estado !== 'CANCELADO');
 
     // Tarjeta de un pedido (se usa en "Pedidos en Camino" y en "Historial")
     const tarjetaPedido = (p) => (
-      <div key={p.codigoSeguimiento} className="box-vacio-perfil" style={{ textAlign: 'left', marginBottom: '12px' }}>
+      <div
+        key={p.backendId ?? p.id ?? p.codigoSeguimiento}
+        className="box-vacio-perfil"
+        style={{ textAlign: 'left', marginBottom: '12px' }}
+      >
         <strong>Boleta N.º {String(p.folio).padStart(6, '0')}</strong> · Código: <strong>{p.codigoSeguimiento}</strong>
         <div>Fecha: {new Date(p.fecha).toLocaleDateString('es-CL')} · Estado: {p.estadoNombre}</div>
         <div>Productos: {p.items.length > 0 ? p.items.map(it => `${it.cantidad}x ${it.nombre}`).join(', ') : 'Sin detalle registrado'}</div>
         <div>Total pagado: <strong>${p.totalPagar.toLocaleString('es-CL')}</strong></div>
-        {!p.backend && (
+        {esPedidoLocal(p) && (
           <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '11px', backgroundColor: '#fcf8e3', border: '1px solid #f0c36d', color: '#7a5b00', padding: '2px 8px', borderRadius: '10px' }}>
-              Solo en este navegador
+            <span
+              style={{
+                fontSize: '11px',
+                backgroundColor: '#fcf8e3',
+                border: '1px solid #f0c36d',
+                color: '#7a5b00',
+                padding: '2px 8px',
+                borderRadius: '10px',
+                fontWeight: 'bold'
+              }}
+            >
+              Pendiente de sincronización / Local
             </span>
             <button
               type="button"
