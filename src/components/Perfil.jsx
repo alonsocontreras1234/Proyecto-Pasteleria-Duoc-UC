@@ -5,9 +5,13 @@ import { obtenerPedidosPorEmail, eliminarPedido } from '../data/pedidosDB';
 import { listarPedidosDeUsuarioConDetalles, crearPedidoDesdeCarrito } from '../services/PedidoService';
 import { calcularBeneficios } from '../utils/validations';
 
-export const Perfil = ({ usuario, onLogin, onLogout, onInvitado }) => {
-  const [modo, setModo] = useState('registro'); // 'registro' | 'login'
+export const Perfil = ({ usuario, onLogin, onLogout, onInvitado, avisoSesion = '' }) => {
+  const [modo, setModo] = useState(avisoSesion ? 'login' : 'registro'); // 'registro' | 'login'
   const [pestana, setPestana] = useState('datos'); // 'datos' | 'pedidos' | 'historial'
+
+  useEffect(() => {
+    if (avisoSesion) setModo('login');
+  }, [avisoSesion]);
 
   // Estados para Registro e Iniciar Sesión
   const [rut, setRut] = useState('');
@@ -497,6 +501,12 @@ export const Perfil = ({ usuario, onLogin, onLogout, onInvitado }) => {
               : 'Accede a tu cuenta para hacer tu proceso de compra más rápido'}
           </p>
         </div>
+
+        {avisoSesion && !errorMensaje && (
+          <div style={{ color: '#856404', backgroundColor: '#fff3cd', padding: '10px 14px', borderRadius: '4px', marginBottom: '16px', border: '1px solid #ffeeba', fontSize: '13px' }}>
+            ⚠️ {avisoSesion}
+          </div>
+        )}
 
         {errorMensaje && (
           <div style={{ color: '#721c24', backgroundColor: '#f8d7da', padding: '10px 14px', borderRadius: '4px', marginBottom: '16px', border: '1px solid #f5c6cb', fontSize: '13px' }}>

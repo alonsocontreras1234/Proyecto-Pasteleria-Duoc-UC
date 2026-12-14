@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'; // <-- Se agrega useEffect aquí
+import React, { useState, useEffect, useRef } from 'react'; // <-- Se agrega useEffect aquí
 import { Navbar } from './components/Navbar';
 import { NuestrosPasteles } from './components/NuestrosPasteles';
 import { Historia } from './components/Historia';
@@ -13,16 +13,38 @@ import { CarritoModal } from './components/CarritoModal';
 import { AdminPanel } from './components/admin/AdminPanel';
 import { crearPedido } from './data/pedidosDB';
 import { crearPedidoDesdeCarrito } from './services/PedidoService';
+import usuarioService from './services/UsuarioService';
 import { actualizarUsuario } from './data/db';
+
+const cargarUsuarioInicial = () => {
+  const guardado = localStorage.getItem('usuario_mil_sabores');
+  if (!guardado) return { usuario: null, aviso: '' };
+  try {
+    const parsed = JSON.parse(guardado);
+    if (parsed?.esInvitado) return { usuario: parsed, aviso: '' };
+    if (!usuarioService.tokenVigente()) {
+      const tieneTokenGuardado = Boolean(localStorage.getItem('token_mil_sabores'));
+      const requiereJwt = Boolean(parsed?.id) || tieneTokenGuardado;
+      if (requiereJwt) {
+        usuarioService.limpiarSesionLocal();
+        return { usuario: null, aviso: 'Tu sesión expiró. Inicia sesión nuevamente.' };
+      }
+    }
+    return { usuario: parsed, aviso: '' };
+  } catch {
+    usuarioService.limpiarSesionLocal();
+    return { usuario: null, aviso: '' };
+  }
+};
 
 export default function App() {
   // =========================================================
   // ESTADOS PRINCIPALES CON PERSISTENCIA EN LOCALSTORAGE
   // =========================================================
-  const [usuario, setUsuario] = useState(() => {
-    const guardado = localStorage.getItem('usuario_mil_sabores');
-    return guardado ? JSON.parse(guardado) : null;
-  });
+  const [sesionInicial] = useState(cargarUsuarioInicial);
+  const [usuario, setUsuario] = useState(sesionInicial.usuario);
+  const [avisoSesionExpirada, setAvisoSesionExpirada] = useState(sesionInicial.aviso);
+  const sesionValidadaIdRef = useRef(null);
 
   const [carrito, setCarrito] = useState(() => {
     const guardado = localStorage.getItem('carrito_mil_sabores');
@@ -45,6 +67,53 @@ export default function App() {
     }
   }, [usuario]);
 
+  // Validar y renovar token JWT contra el backend al restaurar sesión real
+  useEffect(() => {
+    if (!usuario?.id || usuario.esInvitado) {
+      sesionValidadaIdRef.current = null;
+      return;
+    }
+    if (sesionValidadaIdRef.current === usuario.id) return;
+    sesionValidadaIdRef.current = usuario.id;
+
+    let activo = true;
+    usuarioService.renovarSesion().then((res) => {
+      if (!activo) return;
+      if (res.expirada) {
+        setUsuario(null);
+        setAvisoSesionExpirada(res.error);
+        setVistaActual('inicio');
+      } else if (res.ok && res.usuario) {
+        setUsuario((prev) =>
+          prev
+            ? {
+                ...res.usuario,
+                beneficios: prev.beneficios,
+                porcentajeDescuento: prev.porcentajeDescuento,
+                tortaGratisDuoc: prev.tortaGratisDuoc,
+                tortaCanjeadaAnio: prev.tortaCanjeadaAnio,
+              }
+            : res.usuario
+        );
+      }
+    });
+
+    return () => {
+      activo = false;
+    };
+  }, [usuario?.id, usuario?.esInvitado]);
+
+  // Escuchar expiración de JWT detectada por los interceptores de Axios
+  useEffect(() => {
+    const manejarExpiracion = (e) => {
+      setUsuario(null);
+      setAvisoSesionExpirada(e?.detail?.mensaje || 'Tu sesión expiró. Inicia sesión nuevamente.');
+      setVistaActual('inicio');
+    };
+    window.addEventListener('sesion-expirada', manejarExpiracion);
+    return () => window.removeEventListener('sesion-expirada', manejarExpiracion);
+  }, []);
+
   // Guardar en localStorage cuando cambien los productos del carrito
   useEffect(() => {
     localStorage.setItem('carrito_mil_sabores', JSON.stringify(carrito));
@@ -55,6 +124,7 @@ export default function App() {
   // =========================================================
   // Al iniciar sesión: el administrador o vendedor entra directo a su panel, el cliente al inicio
   const handleLogin = (datos) => {
+    setAvisoSesionExpirada('');
     setUsuario(datos);
     setVistaActual(datos?.rol === 'admin' || datos?.rol === 'vendedor' ? 'admin' : 'inicio');
   };
@@ -65,9 +135,10 @@ export default function App() {
   };
 
   const handleLogout = () => { 
+    usuarioService.logout();
     setUsuario(null); 
     setCarrito([]); 
-    localStorage.removeItem('usuario_mil_sabores');
+    setAvisoSesionExpirada('');
     localStorage.removeItem('carrito_mil_sabores');
   };
 
@@ -180,7 +251,7 @@ export default function App() {
     return (
       <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', backgroundColor: 'var(--bg-primary)' }}>
         <main style={{ flex: 1, padding: '20px 0' }}>
-          <Perfil usuario={null} onLogin={handleLogin} onInvitado={handleInvitado} />
+          <Perfil usuario={null} onLogin={handleLogin} onInvitado={handleInvitado} avisoSesion={avisoSesionExpirada} />
         </main>
         <Footer />
       </div>
