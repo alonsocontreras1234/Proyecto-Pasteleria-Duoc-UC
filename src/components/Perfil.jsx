@@ -1,10 +1,17 @@
-import React, { useState } from 'react';
-import { registrarUsuario, iniciarSesion, actualizarUsuario } from '../data/db';
-import { obtenerPedidosPorEmail } from '../data/pedidosDB';
+import React, { useEffect, useState } from 'react';
+import usuarioService from '../services/UsuarioService';
+import { actualizarUsuario } from '../data/db';
+import { obtenerPedidosPorEmail, eliminarPedido } from '../data/pedidosDB';
+import { listarPedidosDeUsuarioConDetalles, crearPedidoDesdeCarrito } from '../services/PedidoService';
+import { calcularBeneficios } from '../utils/validations';
 
-export const Perfil = ({ usuario, onLogin, onLogout, onInvitado }) => {
-  const [modo, setModo] = useState('registro'); // 'registro' | 'login'
+export const Perfil = ({ usuario, onLogin, onLogout, onInvitado, avisoSesion = '' }) => {
+  const [modo, setModo] = useState(avisoSesion ? 'login' : 'registro'); // 'registro' | 'login'
   const [pestana, setPestana] = useState('datos'); // 'datos' | 'pedidos' | 'historial'
+
+  useEffect(() => {
+    if (avisoSesion) setModo('login');
+  }, [avisoSesion]);
 
   // Estados para Registro e Iniciar Sesión
   const [rut, setRut] = useState('');
@@ -25,19 +32,131 @@ export const Perfil = ({ usuario, onLogin, onLogout, onInvitado }) => {
   const [passActual, setPassActual] = useState('');
   const [passNueva, setPassNueva] = useState('');
 
-  const handleSubmitAuth = (e) => {
+  // Pedidos del usuario obtenidos desde el backend Spring Boot
+  const [pedidosServidor, setPedidosServidor] = useState([]);
+
+  // Sincronización manual de pedidos guardados solo en el navegador
+  const [sincronizando, setSincronizando] = useState('');
+  const [avisoSync, setAvisoSync] = useState(null);
+
+  useEffect(() => {
+    let activo = true;
+
+    if (!usuario?.id || usuario.esInvitado) {
+      return undefined;
+    }
+
+    const cargarPedidos = async () => {
+      try {
+        const pedidos = await listarPedidosDeUsuarioConDetalles(usuario.id);
+        if (activo) setPedidosServidor(pedidos);
+      } catch {
+        // Si el backend no está disponible se muestran solo los pedidos locales.
+      }
+    };
+
+    cargarPedidos();
+    return () => {
+      activo = false;
+    };
+  }, [usuario?.id, usuario?.esInvitado]);
+
+  // Sube al backend un pedido que quedó guardado solo en este navegador.
+  const handleSincronizar = async (pedidoLocal) => {
+    if (!usuario?.id || sincronizando) return;
+
+    setSincronizando(pedidoLocal.codigoSeguimiento);
+    setAvisoSync(null);
+
+    try {
+      const remoto = await crearPedidoDesdeCarrito({
+        usuarioId: usuario.id,
+        carrito: pedidoLocal.items || [],
+        direccionDespacho: pedidoLocal.cliente?.direccion || 'Sin dirección registrada',
+        metodoPago: pedidoLocal.metodoPago || 'EFECTIVO',
+        descuentoAplicado: pedidoLocal.porcentajeDescuento || 0,
+      });
+
+      eliminarPedido(pedidoLocal.codigoSeguimiento);
+      const actualizados = await listarPedidosDeUsuarioConDetalles(usuario.id);
+      setPedidosServidor(actualizados);
+      setAvisoSync({
+        tipo: 'ok',
+        texto: `Pedido enviado al servidor como ${remoto.codigoSeguimiento}.`,
+      });
+    } catch (err) {
+      const detalle = err?.response?.data;
+      setAvisoSync({
+        tipo: 'error',
+        texto:
+          detalle?.error ||
+          detalle?.message ||
+          err?.message ||
+          'No se pudo enviar el pedido al servidor.',
+      });
+    } finally {
+      setSincronizando('');
+    }
+  };
+
+  const enriquecerConBeneficios = async (usuarioBase, cuponOpcional = '') => {
+    const local = calcularBeneficios({
+      fechaNacimiento: usuarioBase?.fechaNacimiento || fechaNacimiento,
+      email: usuarioBase?.email || email,
+      codigoPromo: cuponOpcional
+    });
+
+    if (usuarioBase?.id) {
+      const remoto = await usuarioService.obtenerBeneficios(usuarioBase.id, cuponOpcional);
+      if (remoto) {
+        const porcentajeDescuento = remoto.descuentoPorcentaje ?? local.porcentajeDescuento;
+        const tortaGratisDuoc =
+          typeof remoto.beneficioDuocCumpleanos === 'string' &&
+          remoto.beneficioDuocCumpleanos.toLowerCase().includes('gratis');
+        const beneficios = [];
+        if (porcentajeDescuento > 0 && remoto.motivoDescuento) {
+          beneficios.push(remoto.motivoDescuento);
+        }
+        if (tortaGratisDuoc) {
+          beneficios.push(remoto.beneficioDuocCumpleanos);
+        }
+        return {
+          ...usuarioBase,
+          rol: (usuarioBase.rol || 'cliente').toLowerCase(),
+          porcentajeDescuento,
+          tortaGratisDuoc,
+          beneficios
+        };
+      }
+    }
+
+    return {
+      ...usuarioBase,
+      rol: (usuarioBase?.rol || 'cliente').toLowerCase(),
+      porcentajeDescuento: usuarioBase?.porcentajeDescuento ?? local.porcentajeDescuento,
+      tortaGratisDuoc: usuarioBase?.tortaGratisDuoc ?? local.tortaGratisDuoc,
+      beneficios: usuarioBase?.beneficios ?? local.detalles
+    };
+  };
+
+  const handleSubmitAuth = async (e) => {
     e.preventDefault();
     setErrorMensaje('');
     setMensajeExito('');
 
     if (modo === 'registro') {
-      const res = registrarUsuario({
+      const partesNombre = nombre.trim().split(' ');
+      const primerNombre = partesNombre[0] || 'Usuario';
+      const apellidoIngresado = partesNombre.slice(1).join(' ') || 'SinApellido';
+
+      const res = await usuarioService.registrar({
         rut,
-        nombre,
+        nombre: primerNombre,
+        apellido: apellidoIngresado,
         email,
         password,
         fechaNacimiento,
-        codigoPromo
+        telefono: '+56900000000'
       });
 
       if (!res.ok) {
@@ -45,64 +164,99 @@ export const Perfil = ({ usuario, onLogin, onLogout, onInvitado }) => {
         return;
       }
 
-      onLogin(res.usuario);
+      // Emitir sesión con token JWT si el backend está disponible
+      const loginAuto = await usuarioService.login(email, password);
+      const usuarioBase = loginAuto.ok ? loginAuto.usuario : res.usuario;
+      const usuarioFinal = await enriquecerConBeneficios(usuarioBase, codigoPromo);
+      onLogin(usuarioFinal);
     } else {
-      const res = iniciarSesion(email, password);
+      const res = await usuarioService.login(email, password);
       if (!res.ok) {
         setErrorMensaje(res.error);
         return;
       }
-
-      onLogin(res.usuario);
+      const usuarioFinal = await enriquecerConBeneficios(res.usuario, '');
+      onLogin(usuarioFinal);
     }
   };
 
-  const handleGuardarDatos = (e) => {
+  const handleGuardarDatos = async (e) => {
     e.preventDefault();
     setErrorMensaje('');
     setMensajeExito('');
 
+    const partesNombre = editNombre.trim().split(' ');
+    const primerNombre = partesNombre[0] || usuario?.nombre || 'Usuario';
+    const apellidoEditado =
+      partesNombre.length > 1 ? partesNombre.slice(1).join(' ') : (usuario?.apellido || 'SinApellido');
+
     const cambios = {
-      nombre: editNombre,
+      nombre: primerNombre,
+      apellido: apellidoEditado,
       telefono: editTelefono,
       direccion: editDireccion
     };
 
     if (passNueva) {
-      if (passNueva.length < 4) {
-        setErrorMensaje('La nueva contraseña debe tener al menos 4 caracteres.');
+      if (passNueva.length < 6) {
+        setErrorMensaje('La nueva contraseña debe tener al menos 6 caracteres.');
         return;
       }
       cambios.password = passNueva;
     }
 
-    const res = actualizarUsuario(usuario.email, cambios);
-    if (!res.ok) {
-      setErrorMensaje(res.error);
-      return;
+    if (usuario?.id) {
+      const res = await usuarioService.actualizar(usuario.id, cambios);
+      if (!res.ok) {
+        setErrorMensaje(res.error);
+        return;
+      }
+      setMensajeExito('Datos actualizados correctamente.');
+      onLogin({ ...usuario, ...res.usuario, direccion: editDireccion, rol: (res.usuario.rol || usuario.rol || 'cliente').toLowerCase() });
+    } else {
+      const res = actualizarUsuario(usuario.email, { ...cambios, nombre: editNombre });
+      if (!res.ok) {
+        setErrorMensaje(res.error);
+        return;
+      }
+      setMensajeExito('Datos actualizados correctamente.');
+      onLogin(res.usuario);
     }
 
-    setMensajeExito('Datos actualizados correctamente.');
-    onLogin(res.usuario);
     setPassActual('');
     setPassNueva('');
   };
 
-  // =============================================================
   // VISTA DE PERFIL AUTENTICADO (CUANDO TIENE UNA CUENTA REGISTRADA)
-  // =============================================================
   if (usuario && !usuario.esInvitado) {
-    // Pedidos de este usuario, leídos desde pedidosDB.js
-    const misPedidos = obtenerPedidosPorEmail(usuario.email);
-    const pedidosEnCamino = misPedidos.filter(p => p.etapa < 4);
+    // Pedidos del backend + pedidos locales guardados en el navegador
+    const pedidosLocales = obtenerPedidosPorEmail(usuario.email);
+    const misPedidos = [...pedidosServidor, ...pedidosLocales];
+    const pedidosEnCamino = misPedidos.filter(p => p.etapa < 4 && p.estado !== 'CANCELADO');
 
     // Tarjeta de un pedido (se usa en "Pedidos en Camino" y en "Historial")
     const tarjetaPedido = (p) => (
       <div key={p.codigoSeguimiento} className="box-vacio-perfil" style={{ textAlign: 'left', marginBottom: '12px' }}>
         <strong>Boleta N.º {String(p.folio).padStart(6, '0')}</strong> · Código: <strong>{p.codigoSeguimiento}</strong>
         <div>Fecha: {new Date(p.fecha).toLocaleDateString('es-CL')} · Estado: {p.estadoNombre}</div>
-        <div>Productos: {p.items.map(it => `${it.cantidad}x ${it.nombre}`).join(', ')}</div>
+        <div>Productos: {p.items.length > 0 ? p.items.map(it => `${it.cantidad}x ${it.nombre}`).join(', ') : 'Sin detalle registrado'}</div>
         <div>Total pagado: <strong>${p.totalPagar.toLocaleString('es-CL')}</strong></div>
+        {!p.backend && (
+          <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '11px', backgroundColor: '#fcf8e3', border: '1px solid #f0c36d', color: '#7a5b00', padding: '2px 8px', borderRadius: '10px' }}>
+              Solo en este navegador
+            </span>
+            <button
+              type="button"
+              className="btn-rastrear-exact"
+              style={{ padding: '4px 12px', fontSize: '11px' }}
+              onClick={() => handleSincronizar(p)}
+              disabled={sincronizando === p.codigoSeguimiento}
+            >
+              {sincronizando === p.codigoSeguimiento ? 'Enviando...' : 'Enviar al servidor'}
+            </button>
+          </div>
+        )}
       </div>
     );
 
@@ -170,7 +324,14 @@ export const Perfil = ({ usuario, onLogin, onLogout, onInvitado }) => {
 
             <hr className="divider-sidebar-dotted" />
 
-            <button type="button" className="btn-cerrar-sesion-link" onClick={onLogout}>
+            <button
+              type="button"
+              className="btn-cerrar-sesion-link"
+              onClick={() => {
+                usuarioService.logout();
+                onLogout();
+              }}
+            >
               🚪 Cerrar Sesión
             </button>
           </div>
@@ -292,6 +453,21 @@ export const Perfil = ({ usuario, onLogin, onLogout, onInvitado }) => {
               <div>
                 <h3 className="subtitulo-seccion-serif">Historial de Compras</h3>
                 <p className="desc-seccion-text">Revisa las compras y boletas que has realizado previamente.</p>
+                {avisoSync && (
+                  <div
+                    style={{
+                      color: avisoSync.tipo === 'error' ? '#721c24' : '#155724',
+                      backgroundColor: avisoSync.tipo === 'error' ? '#f8d7da' : '#d4edda',
+                      padding: '10px',
+                      borderRadius: '4px',
+                      marginBottom: '14px',
+                      border: `1px solid ${avisoSync.tipo === 'error' ? '#f5c6cb' : '#c3e6cb'}`
+                    }}
+                  >
+                    {avisoSync.tipo === 'error' ? '⚠️ ' : '✅ '}
+                    {avisoSync.texto}
+                  </div>
+                )}
                 {misPedidos.length === 0 ? (
                   <div className="box-vacio-perfil">
                     Aún no registras compras pasadas en tu cuenta.
@@ -325,6 +501,12 @@ export const Perfil = ({ usuario, onLogin, onLogout, onInvitado }) => {
               : 'Accede a tu cuenta para hacer tu proceso de compra más rápido'}
           </p>
         </div>
+
+        {avisoSesion && !errorMensaje && (
+          <div style={{ color: '#856404', backgroundColor: '#fff3cd', padding: '10px 14px', borderRadius: '4px', marginBottom: '16px', border: '1px solid #ffeeba', fontSize: '13px' }}>
+            ⚠️ {avisoSesion}
+          </div>
+        )}
 
         {errorMensaje && (
           <div style={{ color: '#721c24', backgroundColor: '#f8d7da', padding: '10px 14px', borderRadius: '4px', marginBottom: '16px', border: '1px solid #f5c6cb', fontSize: '13px' }}>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'; // <-- Se agrega useEffect aquí
+import React, { useState, useEffect, useRef } from 'react'; // <-- Se agrega useEffect aquí
 import { Navbar } from './components/Navbar';
 import { NuestrosPasteles } from './components/NuestrosPasteles';
 import { Historia } from './components/Historia';
@@ -12,24 +12,49 @@ import { Footer } from './components/Footer';
 import { CarritoModal } from './components/CarritoModal';
 import { AdminPanel } from './components/admin/AdminPanel';
 import { crearPedido } from './data/pedidosDB';
+import { crearPedidoDesdeCarrito } from './services/PedidoService';
+import usuarioService from './services/UsuarioService';
 import { actualizarUsuario } from './data/db';
+
+const cargarUsuarioInicial = () => {
+  const guardado = localStorage.getItem('usuario_mil_sabores');
+  if (!guardado) return { usuario: null, aviso: '' };
+  try {
+    const parsed = JSON.parse(guardado);
+    if (parsed?.esInvitado) return { usuario: parsed, aviso: '' };
+    if (!usuarioService.tokenVigente()) {
+      const tieneTokenGuardado = Boolean(localStorage.getItem('token_mil_sabores'));
+      const requiereJwt = Boolean(parsed?.id) || tieneTokenGuardado;
+      if (requiereJwt) {
+        usuarioService.limpiarSesionLocal();
+        return { usuario: null, aviso: 'Tu sesión expiró. Inicia sesión nuevamente.' };
+      }
+    }
+    return { usuario: parsed, aviso: '' };
+  } catch {
+    usuarioService.limpiarSesionLocal();
+    return { usuario: null, aviso: '' };
+  }
+};
 
 export default function App() {
   // =========================================================
   // ESTADOS PRINCIPALES CON PERSISTENCIA EN LOCALSTORAGE
   // =========================================================
-  const [usuario, setUsuario] = useState(() => {
-    const guardado = localStorage.getItem('usuario_mil_sabores');
-    return guardado ? JSON.parse(guardado) : null;
-  });
+  const [sesionInicial] = useState(cargarUsuarioInicial);
+  const [usuario, setUsuario] = useState(sesionInicial.usuario);
+  const [avisoSesionExpirada, setAvisoSesionExpirada] = useState(sesionInicial.aviso);
+  const sesionValidadaIdRef = useRef(null);
 
   const [carrito, setCarrito] = useState(() => {
     const guardado = localStorage.getItem('carrito_mil_sabores');
     return guardado ? JSON.parse(guardado) : [];
   });
 
-  // Si al abrir la página ya hay un administrador conectado, parte en su panel
-  const [vistaActual, setVistaActual] = useState(() => (usuario?.rol === 'admin' ? 'admin' : 'inicio'));
+  // Si al abrir la página ya hay un administrador o vendedor conectado, parte en su panel
+  const [vistaActual, setVistaActual] = useState(() =>
+    usuario?.rol === 'admin' || usuario?.rol === 'vendedor' ? 'admin' : 'inicio'
+  );
   const [showCarritoModal, setShowCarritoModal] = useState(false);
   const [ultimoPedido, setUltimoPedido] = useState(null);
 
@@ -42,6 +67,53 @@ export default function App() {
     }
   }, [usuario]);
 
+  // Validar y renovar token JWT contra el backend al restaurar sesión real
+  useEffect(() => {
+    if (!usuario?.id || usuario.esInvitado) {
+      sesionValidadaIdRef.current = null;
+      return;
+    }
+    if (sesionValidadaIdRef.current === usuario.id) return;
+    sesionValidadaIdRef.current = usuario.id;
+
+    let activo = true;
+    usuarioService.renovarSesion().then((res) => {
+      if (!activo) return;
+      if (res.expirada) {
+        setUsuario(null);
+        setAvisoSesionExpirada(res.error);
+        setVistaActual('inicio');
+      } else if (res.ok && res.usuario) {
+        setUsuario((prev) =>
+          prev
+            ? {
+                ...res.usuario,
+                beneficios: prev.beneficios,
+                porcentajeDescuento: prev.porcentajeDescuento,
+                tortaGratisDuoc: prev.tortaGratisDuoc,
+                tortaCanjeadaAnio: prev.tortaCanjeadaAnio,
+              }
+            : res.usuario
+        );
+      }
+    });
+
+    return () => {
+      activo = false;
+    };
+  }, [usuario?.id, usuario?.esInvitado]);
+
+  // Escuchar expiración de JWT detectada por los interceptores de Axios
+  useEffect(() => {
+    const manejarExpiracion = (e) => {
+      setUsuario(null);
+      setAvisoSesionExpirada(e?.detail?.mensaje || 'Tu sesión expiró. Inicia sesión nuevamente.');
+      setVistaActual('inicio');
+    };
+    window.addEventListener('sesion-expirada', manejarExpiracion);
+    return () => window.removeEventListener('sesion-expirada', manejarExpiracion);
+  }, []);
+
   // Guardar en localStorage cuando cambien los productos del carrito
   useEffect(() => {
     localStorage.setItem('carrito_mil_sabores', JSON.stringify(carrito));
@@ -50,10 +122,11 @@ export default function App() {
   // =========================================================
   // MANEJADORES DE EVENTOS Y NAVEGACIÓN
   // =========================================================
-  // Al iniciar sesión: el administrador entra directo a su panel, el cliente al inicio
-  const handleLogin = (datos) => { 
-    setUsuario(datos); 
-    setVistaActual(datos?.rol === 'admin' ? 'admin' : 'inicio'); 
+  // Al iniciar sesión: el administrador o vendedor entra directo a su panel, el cliente al inicio
+  const handleLogin = (datos) => {
+    setAvisoSesionExpirada('');
+    setUsuario(datos);
+    setVistaActual(datos?.rol === 'admin' || datos?.rol === 'vendedor' ? 'admin' : 'inicio');
   };
 
   const handleInvitado = () => { 
@@ -62,9 +135,10 @@ export default function App() {
   };
 
   const handleLogout = () => { 
+    usuarioService.logout();
     setUsuario(null); 
     setCarrito([]); 
-    localStorage.removeItem('usuario_mil_sabores');
+    setAvisoSesionExpirada('');
     localStorage.removeItem('carrito_mil_sabores');
   };
 
@@ -90,17 +164,81 @@ export default function App() {
     });
   };
 
-  const handleFinalizarPedido = (datosPedido) => {
-    // Guardar el pedido en la base de datos simulada (pedidosDB.js)
-    const res = crearPedido(datosPedido);
-    if (!res.ok) {
-      alert(res.error);
-      return;
+  const handleFinalizarPedido = async (datosPedido) => {
+    let pedido = null;
+    let avisoBackend = '';
+    let registradoEnBackend = false;
+
+    // 1. Si hay una sesión real (no invitado), registrar el pedido en el backend.
+    if (usuario?.id && !usuario.esInvitado) {
+      try {
+        const remoto = await crearPedidoDesdeCarrito({
+          usuarioId: usuario.id,
+          carrito: datosPedido.items,
+          direccionDespacho:
+            datosPedido.tipoEntrega === 'retiro'
+              ? 'Retiro en tienda - Av. Providencia 1234'
+              : datosPedido.cliente.direccion,
+          metodoPago: datosPedido.metodoPago || 'EFECTIVO',
+          descuentoAplicado: datosPedido.porcentajeDescuento || 0,
+        });
+
+        registradoEnBackend = true;
+        // La boleta usa los montos del checkout, pero el folio y el código
+        // de seguimiento son los reales del backend.
+        pedido = {
+          ...datosPedido,
+          backendId: remoto.id,
+          folio: remoto.folio ?? remoto.id,
+          codigoSeguimiento: remoto.codigoSeguimiento,
+          fecha: remoto.fecha || new Date().toISOString(),
+          etapa: remoto.etapa,
+          estadoNombre: remoto.estadoNombre,
+        };
+      } catch (error) {
+        const detalle = error?.response?.data;
+        const status = error?.response?.status;
+        const mensajeServidor =
+          (typeof detalle === 'string' && detalle) ||
+          detalle?.error ||
+          detalle?.message;
+
+        if (status === 401) {
+          avisoBackend =
+            'Tu sesión expiró o no está autenticada en el servidor. Cierra sesión, vuelve a entrar y repite el pedido.';
+        } else if (status === 403) {
+          avisoBackend =
+            'El servidor rechazó el pedido porque la cuenta no tiene permiso. Inicia sesión con una cuenta válida.';
+        } else {
+          avisoBackend =
+            mensajeServidor ||
+            error?.message ||
+            'No se pudo registrar el pedido en el servidor.';
+        }
+      }
     }
-    setUltimoPedido(res.pedido);
+
+    // 2. Si no se pudo registrar en el backend, se guarda en este navegador
+    //    para mantener el respaldo offline sin duplicar en el historial.
+    if (!registradoEnBackend) {
+      const res = crearPedido(datosPedido);
+      if (!res.ok) throw new Error(res.error);
+      pedido = res.pedido;
+
+      if (!usuario?.id) {
+        avisoBackend =
+          'El pedido se guardó en este navegador. Tu sesión no tiene el ID del backend (puede ser una sesión antigua): cierra sesión, vuelve a entrar y repite el pedido para que quede registrado en la base de datos.';
+      } else if (avisoBackend) {
+        avisoBackend = `No se pudo registrar en el servidor: ${avisoBackend} El pedido se guardó en este navegador.`;
+      }
+    }
+
+    if (avisoBackend) pedido = { ...pedido, avisoBackend };
+
+    setUltimoPedido(pedido);
 
     // Si canjeó la torta gratis Duoc, se anota el año para que no la pida otra vez
-    if (res.pedido.descuentoTorta > 0 && usuario?.email) {
+    if (pedido.descuentoTorta > 0 && usuario?.email) {
       const actualizado = actualizarUsuario(usuario.email, { tortaCanjeadaAnio: new Date().getFullYear() });
       if (actualizado.ok) setUsuario(actualizado.usuario);
     }
@@ -113,7 +251,7 @@ export default function App() {
     return (
       <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', backgroundColor: 'var(--bg-primary)' }}>
         <main style={{ flex: 1, padding: '20px 0' }}>
-          <Perfil usuario={null} onLogin={handleLogin} onInvitado={handleInvitado} />
+          <Perfil usuario={null} onLogin={handleLogin} onInvitado={handleInvitado} avisoSesion={avisoSesionExpirada} />
         </main>
         <Footer />
       </div>
@@ -160,8 +298,8 @@ export default function App() {
           />
         )}
 
-        {/* Panel de Administración: solo para usuarios con rol "admin" */}
-        {vistaActual === 'admin' && usuario?.rol === 'admin' && (
+        {/* Panel de Administración: para usuarios con rol "admin" o "vendedor" */}
+        {vistaActual === 'admin' && (usuario?.rol === 'admin' || usuario?.rol === 'vendedor') && (
           <AdminPanel usuario={usuario} />
         )}
 
