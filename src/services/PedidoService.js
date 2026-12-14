@@ -15,6 +15,8 @@ import http from './http';
 
 const PEDIDOS = '/api/pedidos';
 const DETALLES = '/api/detalle-pedidos';
+// Endpoint atómico: cabecera + líneas + stock en una sola transacción del backend
+const CHECKOUT = '/api/v1/pedidos/checkout';
 
 /**
  * Equivalencia entre los estados del backend y las 4 etapas del frontend.
@@ -159,7 +161,7 @@ export const buscarPedidoEnBackend = async (texto) => {
 // (src/data/productos.js) a los IDs reales de la base de datos.
 // ---------------------------------------------------------------------------
 
-const PRODUCTOS = '/api/productos';
+const PRODUCTOS = '/api/v1/productos';
 
 // Normaliza el nombre para comparar sin importar mayúsculas ni espacios extra
 const normalizarNombre = (nombre) =>
@@ -202,78 +204,115 @@ export const buscarProductoEnIndice = (indice, item) => {
   return indice.get(`nombre:${normalizarNombre(item?.nombre)}`) || null;
 };
 
+// ---------------------------------------------------------------------------
+// Checkout atómico: el navegador envía solo productos, cantidades, entrega,
+// pago y cupón. Precios, descuentos, despacho y total los calcula el backend.
+// ---------------------------------------------------------------------------
+
 /**
- * Crea un pedido completo (cabecera + líneas) en el backend.
- *
- * Se resuelven todos los productoId antes de crear la cabecera para no dejar
- * pedidos huérfanos si algún producto no existe en la base de datos.
+ * Envía la compra al endpoint transaccional del backend.
+ * Si un producto no tiene stock, el backend responde 409 y no guarda nada.
  */
-export const crearPedidoCompleto = async ({
-  usuarioId,
-  carrito,
-  direccionDespacho,
-  metodoPago,
-  descuentoAplicado = 0,
-  resolverProductoId,
-}) => {
-  const lineas = (carrito || []).map((item) => ({
-    productoId: resolverProductoId ? resolverProductoId(item) : item.productoId,
-    cantidad: Number(item.cantidad) || 1,
-    dedicatoria: item.dedicatoria ? String(item.dedicatoria).trim() : null,
-  }));
+export const confirmarCheckout = async (payload) => (await http.post(CHECKOUT, payload)).data;
 
-  if (lineas.length === 0) {
-    throw new Error('El pedido no tiene productos.');
-  }
+/**
+ * true si el error es de conexión (backend apagado o sin red), es decir,
+ * el servidor nunca respondió. Un 400/403/409 sí es respuesta del servidor.
+ */
+export const esErrorDeConexion = (error) =>
+  Boolean(error) && !error.response && !error.esValidacion;
 
-  if (lineas.some((linea) => !linea.productoId)) {
-    throw new Error('Hay productos del carrito que no existen en el catálogo del backend.');
-  }
-
-  const pedido = await crearPedido({
-    usuarioId,
-    total: 0,
-    descuentoAplicado,
-    direccionDespacho,
-    metodoPago,
-  });
-
-  try {
-    await agregarDetallesEnLote(lineas.map((linea) => ({ pedidoId: pedido.id, ...linea })));
-  } catch (error) {
-    // El lote no guarda ninguna línea si una falla; se elimina también la cabecera creada.
-    await eliminarPedido(pedido.id).catch(() => {});
-    throw error;
-  }
-
-  return obtenerPedidoConDetalles(pedido.id);
+// Error propio del frontend (catálogo o stock) que no debe guardarse offline
+const errorDeValidacion = (mensaje) => {
+  const error = new Error(mensaje);
+  error.esValidacion = true;
+  return error;
 };
 
 /**
- * Crea un pedido desde el carrito del frontend resolviendo los productoId
- * por código (o nombre como respaldo) contra el catálogo real del backend.
+ * Convierte la respuesta del checkout al formato de la boleta.
+ * Todos los montos vienen del backend; neto e IVA se derivan del total.
+ */
+export const checkoutAVista = (respuesta, cliente = {}) => {
+  const total = Number(respuesta?.total) || 0;
+  const montoNeto = Math.round(total / 1.19);
+  const meta = ESTADOS[respuesta?.estado] || ESTADOS.PENDIENTE;
+
+  return {
+    backend: true,
+    confirmadoEnServidor: true,
+    origen: 'backend',
+    pendienteSincronizacion: false,
+    estadoPedido: 'CONFIRMADO',
+    backendId: respuesta?.pedidoId,
+    id: respuesta?.pedidoId,
+    folio: respuesta?.pedidoId,
+    codigoSeguimiento: respuesta?.codigoSeguimiento,
+    fecha: respuesta?.fecha || new Date().toISOString(),
+    estado: respuesta?.estado || 'PENDIENTE',
+    estadoNombre: meta.etiqueta,
+    etapa: meta.etapa,
+    cliente: { ...cliente, direccion: respuesta?.direccionDespacho || cliente.direccion || '' },
+    tipoEntrega: String(respuesta?.tipoEntrega || '').toLowerCase(),
+    metodoPago: respuesta?.metodoPago || '',
+    direccionDespacho: respuesta?.direccionDespacho || '',
+    items: (respuesta?.lineas || []).map((linea) => ({
+      id: linea.productoId,
+      codigo: linea.codigo,
+      nombre: linea.nombre,
+      dedicatoria: linea.dedicatoria || '',
+      cantidad: Number(linea.cantidad) || 0,
+      precio: Number(linea.precioUnitario) || 0,
+      subtotal: Number(linea.subtotal) || 0,
+    })),
+    subtotal: Number(respuesta?.subtotal) || 0,
+    descuentoTorta: Number(respuesta?.descuentoTorta) || 0,
+    porcentajeDescuento: Number(respuesta?.porcentajeDescuento) || 0,
+    motivoDescuento: respuesta?.motivoDescuento || '',
+    descuentoMonto: Number(respuesta?.descuentoMonto) || 0,
+    costoDespacho: Number(respuesta?.costoDespacho) || 0,
+    tortaGratisDuoc: (Number(respuesta?.descuentoTorta) || 0) > 0,
+    montoNeto,
+    iva: total - montoNeto,
+    totalPagar: total,
+  };
+};
+
+/**
+ * Registra la compra del carrito con una sola llamada al backend.
+ *
+ * 1. Traduce cada ítem del carrito al ID real del producto (por código o nombre).
+ * 2. Revisa stock antes de enviar, para avisar sin esperar al servidor.
+ * 3. Envía productos y cantidades; NO envía precios, porcentajes ni totales.
+ *
+ * Devuelve la respuesta del backend tal cual (montos confirmados).
  */
 export const crearPedidoDesdeCarrito = async ({
-  usuarioId,
   carrito,
+  tipoEntrega = 'despacho',
   direccionDespacho,
   metodoPago,
-  descuentoAplicado = 0,
+  cupon = '',
+  canjearTortaCumpleanos = false,
 }) => {
+  if (!carrito || carrito.length === 0) {
+    throw errorDeValidacion('El pedido no tiene productos.');
+  }
+
   const productos = await listarProductos();
   const indice = indexarProductos(productos);
 
-  const faltantes = (carrito || [])
+  const faltantes = carrito
     .filter((item) => !buscarProductoEnIndice(indice, item))
     .map((item) => item?.nombre || 'Producto sin nombre');
 
   if (faltantes.length > 0) {
-    throw new Error(
+    throw errorDeValidacion(
       `Estos productos no están en el catálogo del backend: ${faltantes.join(', ')}.`
     );
   }
 
-  const sinStock = (carrito || []).filter((item) => {
+  const sinStock = carrito.filter((item) => {
     const producto = buscarProductoEnIndice(indice, item);
     const stock = Number(producto?.stock);
     const cantidad = Number(item?.cantidad) || 1;
@@ -281,7 +320,7 @@ export const crearPedidoDesdeCarrito = async ({
   });
 
   if (sinStock.length > 0) {
-    throw new Error(
+    throw errorDeValidacion(
       `Sin stock suficiente para: ${sinStock
         .map((item) => `${item?.nombre || 'Producto'} (disponible: ${
           buscarProductoEnIndice(indice, item)?.stock ?? 0
@@ -290,12 +329,18 @@ export const crearPedidoDesdeCarrito = async ({
     );
   }
 
-  return crearPedidoCompleto({
-    usuarioId,
-    carrito,
-    direccionDespacho,
-    metodoPago,
-    descuentoAplicado,
-    resolverProductoId: (item) => buscarProductoEnIndice(indice, item)?.id,
+  const esRetiro = String(tipoEntrega).toLowerCase() === 'retiro';
+
+  return confirmarCheckout({
+    tipoEntrega: esRetiro ? 'RETIRO' : 'DESPACHO',
+    direccionDespacho: esRetiro ? null : direccionDespacho,
+    metodoPago: String(metodoPago || 'EFECTIVO').toUpperCase(),
+    cupon: cupon ? String(cupon).trim() : null,
+    canjearTortaCumpleanos: Boolean(canjearTortaCumpleanos),
+    items: carrito.map((item) => ({
+      productoId: buscarProductoEnIndice(indice, item).id,
+      cantidad: Number(item.cantidad) || 1,
+      dedicatoria: item.dedicatoria ? String(item.dedicatoria).trim() : null,
+    })),
   });
 };

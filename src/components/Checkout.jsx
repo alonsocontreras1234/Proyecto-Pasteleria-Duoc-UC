@@ -3,14 +3,17 @@ import { obtenerUsuarioPorEmail } from '../data/db';
 import { validarRut } from '../utils/validations';
 
 export const Checkout = ({ carrito, usuario, onFinalizarPedido, setVistaActual }) => {
-  const [nombre, setNombre] = useState(usuario?.nombre || 'Magdalena Zúñiga');
-  const [rut, setRut] = useState(usuario?.rut || '22.163.627-9');
+  // Los datos se toman de la cuenta; si falta alguno, el campo queda vacío para que el cliente lo complete
+  const [nombre, setNombre] = useState(usuario?.nombre || '');
+  const [rut, setRut] = useState(usuario?.rut || '');
   const [errorRut, setErrorRut] = useState('');
-  const [email, setEmail] = useState(usuario?.email || 'magd.zuniga@duocuc.cl');
-  const [telefono, setTelefono] = useState(usuario?.telefono || '+56 9 2882 1422');
-  const [direccion, setDireccion] = useState(usuario?.direccion || 'Av. Providencia 1234');
+  const [email, setEmail] = useState(usuario?.email || '');
+  const [telefono, setTelefono] = useState(usuario?.telefono || '');
+  const [direccion, setDireccion] = useState(usuario?.direccion || '');
   const [tipoEntrega, setTipoEntrega] = useState('despacho');
   const [cuponInput, setCuponInput] = useState('');
+  // Cupón que se envía al backend; el servidor decide si es válido
+  const [cuponAplicado, setCuponAplicado] = useState('');
   const [descuentoPorcentaje, setDescuentoPorcentaje] = useState(usuario?.porcentajeDescuento || 0);
   const [cuponMensaje, setCuponMensaje] = useState(
     usuario?.porcentajeDescuento ? `Descuento activo del ${usuario.porcentajeDescuento} % por perfil` : ''
@@ -42,6 +45,7 @@ export const Checkout = ({ carrito, usuario, onFinalizarPedido, setVistaActual }
     if (cuponInput.trim().toUpperCase() === 'FELICES50') {
       const nuevoDescuento = Math.max(descuentoPorcentaje, 10);
       setDescuentoPorcentaje(nuevoDescuento);
+      setCuponAplicado('FELICES50');
       setCuponMensaje('¡Cupón FELICES50 aplicado! (10 % de descuento)');
     } else {
       setCuponMensaje('Cupón no válido.');
@@ -71,6 +75,8 @@ export const Checkout = ({ carrito, usuario, onFinalizarPedido, setVistaActual }
         descuentoMonto,
         descuentoTorta,
         porcentajeDescuento: descuentoPorcentaje,
+        cupon: cuponAplicado,
+        canjearTorta: descuentoTorta > 0,
         costoDespacho,
         montoNeto,
         iva,
@@ -292,6 +298,9 @@ export const Checkout = ({ carrito, usuario, onFinalizarPedido, setVistaActual }
               <span>Total a Pagar:</span>
               <span className="total-monto-highlight">${totalPagar.toLocaleString('es-CL')}</span>
             </div>
+            <p style={{ fontSize: '12px', color: '#777', margin: '6px 0 0', textAlign: 'right' }}>
+              Total estimado: el monto final lo confirma el servidor en tu boleta.
+            </p>
 
             {errorEnvio && (
               <p className="cupon-status-msg error" role="alert" style={{ marginTop: '12px', textAlign: 'center' }}>

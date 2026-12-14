@@ -25,4 +25,22 @@ http.interceptors.request.use((config) => {
   return config;
 });
 
+http.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error?.response?.status === 401 && localStorage.getItem('token_mil_sabores')) {
+      localStorage.removeItem('token_mil_sabores');
+      localStorage.removeItem('usuario_mil_sabores');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('sesion-expirada', {
+            detail: { mensaje: 'Tu sesión expiró. Inicia sesión nuevamente.' },
+          })
+        );
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
 export default http;
