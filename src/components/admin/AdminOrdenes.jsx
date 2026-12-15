@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+﻿import { useCallback, useEffect, useState } from 'react';
 import { Card, Table, Button, Modal, Alert, Form, Spinner } from 'react-bootstrap';
 import {
   ESTADOS,
@@ -17,7 +17,7 @@ const fecha = (valor) => {
 };
 
 // Administración de órdenes y boletas: lee los pedidos desde el backend Spring Boot.
-// Cambiar el estado o eliminar (solo ADMIN) impacta directamente en la base de datos.
+// ADMIN puede cambiar estado y eliminar; VENDEDOR tiene acceso de solo lectura (listado y boleta).
 export const AdminOrdenes = ({ esVendedor = false }) => {
   const [pedidos, setPedidos] = useState([]);
   const [cargando, setCargando] = useState(true);
@@ -64,6 +64,7 @@ export const AdminOrdenes = ({ esVendedor = false }) => {
   }, []);
 
   const handleCambiarEstado = async (pedido, estado) => {
+    if (esVendedor) return;
     try {
       await cambiarEstado(pedido.id, estado);
       setMensaje({
@@ -80,6 +81,7 @@ export const AdminOrdenes = ({ esVendedor = false }) => {
   };
 
   const handleEliminar = async (pedido) => {
+    if (esVendedor) return;
     if (!window.confirm(`¿Eliminar el pedido ${pedido.codigoSeguimiento}?`)) return;
 
     try {
@@ -153,22 +155,26 @@ export const AdminOrdenes = ({ esVendedor = false }) => {
                   <td className="text-nowrap">{fecha(p.fecha)}</td>
                   <td className="text-end">{clp(p.totalPagar)}</td>
                   <td>
-                    <Form.Select
-                      size="sm"
-                      aria-label={`Estado del pedido ${p.codigoSeguimiento}`}
-                      value={p.estado}
-                      onChange={(e) => handleCambiarEstado(p, e.target.value)}
-                    >
-                      {Object.entries(ESTADOS).map(([valor, meta]) => (
-                        <option key={valor} value={valor}>{meta.etiqueta}</option>
-                      ))}
-                    </Form.Select>
+                    {esVendedor ? (
+                      <span>{ESTADOS[p.estado]?.etiqueta || p.estado}</span>
+                    ) : (
+                      <Form.Select
+                        size="sm"
+                        aria-label={`Estado del pedido ${p.codigoSeguimiento}`}
+                        value={p.estado}
+                        onChange={(e) => handleCambiarEstado(p, e.target.value)}
+                      >
+                        {Object.entries(ESTADOS).map(([valor, meta]) => (
+                          <option key={valor} value={valor}>{meta.etiqueta}</option>
+                        ))}
+                      </Form.Select>
+                    )}
                   </td>
                   <td className="text-end text-nowrap">
                     <Button
                       variant="secondary"
                       size="sm"
-                      className="me-2"
+                      className={!esVendedor ? 'me-2' : ''}
                       onClick={() => setPedidoDetalle(p)}
                     >
                       Ver boleta
