@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'; // <-- Se agrega useEffect aquí
+import { useState, useEffect, useRef } from 'react'; // <-- Se agrega useEffect aquí
 import { Navbar } from './components/Navbar';
 import { NuestrosPasteles } from './components/NuestrosPasteles';
 import { Historia } from './components/Historia';

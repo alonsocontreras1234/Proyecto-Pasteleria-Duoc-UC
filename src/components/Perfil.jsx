@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import usuarioService from '../services/UsuarioService';
 import { actualizarUsuario } from '../data/db';
 import {
