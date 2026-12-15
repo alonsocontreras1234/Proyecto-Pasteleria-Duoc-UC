@@ -1,137 +1,122 @@
-import { useEffect, useState } from 'react';
-import { Card, Table, Button, Modal, Alert, Badge } from 'react-bootstrap';
-import { obtenerUsuarios as obtenerUsuariosLocales, registrarUsuario, actualizarUsuario, eliminarUsuario } from '../../data/db';
-import { obtenerPedidosPorEmail } from '../../data/pedidosDB';
-import usuarioService from '../../services/UsuarioService';
-import { UsuarioForm } from './UsuarioForm';
+import { useCallback, useEffect, useState } from 'react';
+import { Card, Table, Button, Modal, Alert, Form, Spinner } from 'react-bootstrap';
+import {
+  ESTADOS,
+  listarPedidosConDetalles,
+  cambiarEstado,
+  eliminarPedido,
+} from '../../services/PedidoService';
 
-function normalizarUsuarioLista(u) {
-  return {
-    ...u,
-    rol: (u.rol || 'cliente').toLowerCase(),
-    nombre: [u.nombre, u.apellido].filter(Boolean).join(' ').trim() || u.nombre
-  };
-}
+// Formato de precio chileno: 45000 → "$45.000"
+const clp = (monto) => `$${Number(monto || 0).toLocaleString('es-CL')}`;
 
-// Administración de usuarios: conectado al backend con respaldo local
-export const AdminUsuarios = ({ usuarioActual }) => {
-  const [usuarios, setUsuarios] = useState(() => obtenerUsuariosLocales());
+const fecha = (valor) => {
+  if (!valor) return '—';
+  const d = new Date(valor);
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('es-CL');
+};
+
+// Administración de órdenes y boletas: lee los pedidos desde el backend Spring Boot.
+// ADMIN puede cambiar estado y eliminar; VENDEDOR tiene acceso de solo lectura (listado y boleta).
+export const AdminOrdenes = ({ esVendedor = false }) => {
+  const [pedidos, setPedidos] = useState([]);
+  const [cargando, setCargando] = useState(true);
+  const [errorConexion, setErrorConexion] = useState('');
   const [mensaje, setMensaje] = useState(null); // { tipo: 'success' | 'danger', texto }
+  const [pedidoDetalle, setPedidoDetalle] = useState(null);
 
-  const [mostrarForm, setMostrarForm] = useState(false);
-  const [usuarioEditando, setUsuarioEditando] = useState(null);
-  const [usuarioHistorial, setUsuarioHistorial] = useState(null);
-
-  const cargarUsuarios = async () => {
-    if (localStorage.getItem('token_mil_sabores')) {
-      const remotos = await usuarioService.obtenerTodos();
-      if (Array.isArray(remotos) && remotos.length > 0) {
-        setUsuarios(remotos.map(normalizarUsuarioLista));
-        return;
-      }
+  const cargarPedidos = useCallback(async () => {
+    setCargando(true);
+    setErrorConexion('');
+    try {
+      setPedidos(await listarPedidosConDetalles());
+    } catch {
+      setErrorConexion(
+        'No se pudo conectar con el backend de pedidos. Verifica que Spring Boot esté corriendo en http://localhost:8080.'
+      );
+    } finally {
+      setCargando(false);
     }
-    setUsuarios(obtenerUsuariosLocales());
-  };
+  }, []);
 
   useEffect(() => {
     let activo = true;
-    if (localStorage.getItem('token_mil_sabores')) {
-      usuarioService.obtenerTodos().then((remotos) => {
-        if (activo && Array.isArray(remotos) && remotos.length > 0) {
-          setUsuarios(remotos.map(normalizarUsuarioLista));
+
+    const cargarInicial = async () => {
+      try {
+        const datos = await listarPedidosConDetalles();
+        if (activo) setPedidos(datos);
+      } catch {
+        if (activo) {
+          setErrorConexion(
+            'No se pudo conectar con el backend de pedidos. Verifica que Spring Boot esté corriendo en http://localhost:8080.'
+          );
         }
-      });
-    }
+      } finally {
+        if (activo) setCargando(false);
+      }
+    };
+
+    cargarInicial();
     return () => {
       activo = false;
     };
   }, []);
 
-  const abrirNuevo = () => {
-    setUsuarioEditando(null);
-    setMostrarForm(true);
-  };
-
-  const abrirEditar = (usuario) => {
-    setUsuarioEditando(usuario);
-    setMostrarForm(true);
-  };
-
-  // Crea o actualiza; si hay error lo devuelve para que el formulario lo muestre
-  const handleGuardar = async (datos) => {
-    let res;
-    const tieneToken = Boolean(localStorage.getItem('token_mil_sabores'));
-
-    if (usuarioEditando) {
-      if (tieneToken && usuarioEditando.id) {
-        const partes = (datos.nombre || '').trim().split(/\s+/);
-        const cambios = {
-          nombre: partes[0] || datos.nombre,
-          apellido: partes.slice(1).join(' ') || usuarioEditando.apellido || 'Usuario',
-          telefono: datos.telefono
-        };
-        if (datos.password) cambios.password = datos.password;
-        res = await usuarioService.actualizar(usuarioEditando.id, cambios);
-      } else {
-        const cambios = { nombre: datos.nombre, telefono: datos.telefono, direccion: datos.direccion };
-        if (datos.password) cambios.password = datos.password;
-        res = actualizarUsuario(usuarioEditando.email, cambios);
-      }
-    } else if (tieneToken) {
-      const partes = (datos.nombre || '').trim().split(/\s+/);
-      res = await usuarioService.registrar({
-        ...datos,
-        nombre: partes[0] || datos.nombre,
-        apellido: partes.slice(1).join(' ') || 'Usuario',
-        fechaNacimiento: datos.fechaNacimiento || '1995-01-01'
+  const handleCambiarEstado = async (pedido, estado) => {
+    if (esVendedor) return;
+    try {
+      await cambiarEstado(pedido.id, estado);
+      setMensaje({
+        tipo: 'success',
+        texto: `Pedido ${pedido.codigoSeguimiento} ahora está "${ESTADOS[estado]?.etiqueta || estado}".`,
       });
-    } else {
-      res = registrarUsuario(datos);
-    }
-
-    if (!res.ok) return res.error;
-
-    await cargarUsuarios();
-    setMostrarForm(false);
-    setMensaje({
-      tipo: 'success',
-      texto: usuarioEditando ? `Usuario "${res.usuario.nombre}" actualizado.` : `Usuario "${res.usuario.nombre}" creado.`
-    });
-    return null;
-  };
-
-  const handleEliminar = async (usuario) => {
-    // No permitir que el administrador se elimine a sí mismo
-    if (usuario.email === usuarioActual?.email) {
-      setMensaje({ tipo: 'danger', texto: 'No puedes eliminar tu propia cuenta mientras estás conectado.' });
-      return;
-    }
-
-    if (!window.confirm(`¿Eliminar al usuario "${usuario.nombre}"?`)) return;
-
-    const tieneToken = Boolean(localStorage.getItem('token_mil_sabores'));
-    const res = tieneToken && usuario.id
-      ? await usuarioService.eliminar(usuario.id)
-      : eliminarUsuario(usuario.email);
-
-    if (res.ok) {
-      await cargarUsuarios();
-      setMensaje({ tipo: 'success', texto: `Usuario "${usuario.nombre}" eliminado.` });
-    } else {
-      setMensaje({ tipo: 'danger', texto: res.error });
+      await cargarPedidos();
+    } catch (err) {
+      setMensaje({
+        tipo: 'danger',
+        texto: err.response?.data?.error || err.response?.data?.message || 'No se pudo actualizar el estado del pedido.',
+      });
     }
   };
 
-  // Compras del usuario elegido para la ventana de historial
-  const historial = usuarioHistorial ? obtenerPedidosPorEmail(usuarioHistorial.email) : [];
+  const handleEliminar = async (pedido) => {
+    if (esVendedor) return;
+    if (!window.confirm(`¿Eliminar el pedido ${pedido.codigoSeguimiento}?`)) return;
+
+    try {
+      await eliminarPedido(pedido.id);
+      setMensaje({ tipo: 'success', texto: `Pedido ${pedido.codigoSeguimiento} eliminado.` });
+      setPedidoDetalle(null);
+      await cargarPedidos();
+    } catch (err) {
+      setMensaje({
+        tipo: 'danger',
+        texto:
+          err.response?.data?.error ||
+          'No se pudo eliminar el pedido. Si tiene productos asociados, primero elimina sus líneas de detalle.',
+      });
+    }
+  };
 
   return (
     <Card>
       <Card.Body>
-        <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-          <h4 className="mb-0">Usuarios ({usuarios.length})</h4>
-          <Button variant="primary" size="sm" onClick={abrirNuevo}>+ Nuevo usuario</Button>
+        <div className="d-flex align-items-center justify-content-between mb-3">
+          <h4 className="mb-0">Órdenes y Boletas ({pedidos.length})</h4>
+          <Button variant="secondary" size="sm" onClick={cargarPedidos} disabled={cargando}>
+            Actualizar
+          </Button>
         </div>
+
+        {errorConexion && (
+          <Alert variant="danger" className="d-flex align-items-center justify-content-between">
+            <span>{errorConexion}</span>
+            <Button variant="outline-danger" size="sm" onClick={cargarPedidos}>
+              Reintentar
+            </Button>
+          </Alert>
+        )}
 
         {mensaje && (
           <Alert variant={mensaje.tipo} dismissible onClose={() => setMensaje(null)}>
@@ -139,87 +124,139 @@ export const AdminUsuarios = ({ usuarioActual }) => {
           </Alert>
         )}
 
-        <Table responsive hover className="align-middle">
-          <thead>
-            <tr>
-              <th>Nombre</th>
-              <th>RUT</th>
-              <th>Correo</th>
-              <th>Beneficio</th>
-              <th className="text-end">Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            {usuarios.map((u) => (
-              <tr key={u.email}>
-                <td>
-                  {u.nombre} {u.rol === 'admin' && <Badge bg="dark">Admin</Badge>}
-                </td>
-                <td className="text-nowrap">{u.rut}</td>
-                <td>{u.email}</td>
-                <td>
-                  {u.porcentajeDescuento > 0 && <Badge bg="success" className="me-1">{u.porcentajeDescuento} %</Badge>}
-                  {u.tortaGratisDuoc && <Badge bg="info" text="dark">Torta Duoc</Badge>}
-                </td>
-                <td className="text-end text-nowrap">
-                  <Button variant="secondary" size="sm" className="me-2" onClick={() => setUsuarioHistorial(u)}>Historial</Button>
-                  <Button variant="secondary" size="sm" className="me-2" onClick={() => abrirEditar(u)}>Editar</Button>
-                  <Button variant="danger" size="sm" onClick={() => handleEliminar(u)}>Eliminar</Button>
-                </td>
+        {cargando ? (
+          <div className="text-center py-4">
+            <Spinner animation="border" role="status" size="sm" className="me-2" />
+            Cargando pedidos del backend...
+          </div>
+        ) : pedidos.length === 0 ? (
+          <p className="text-muted mb-0">
+            Todavía no hay pedidos registrados en el backend.
+          </p>
+        ) : (
+          <Table responsive hover className="align-middle">
+            <thead>
+              <tr>
+                <th>Folio</th>
+                <th>Código</th>
+                <th>Cliente</th>
+                <th>Fecha</th>
+                <th className="text-end">Total</th>
+                <th>Estado</th>
+                <th className="text-end">Acciones</th>
               </tr>
-            ))}
-          </tbody>
-        </Table>
+            </thead>
+            <tbody>
+              {pedidos.map((p) => (
+                <tr key={p.id}>
+                  <td>{String(p.folio).padStart(6, '0')}</td>
+                  <td className="text-nowrap">{p.codigoSeguimiento}</td>
+                  <td>{p.cliente?.nombre}</td>
+                  <td className="text-nowrap">{fecha(p.fecha)}</td>
+                  <td className="text-end">{clp(p.totalPagar)}</td>
+                  <td>
+                    {esVendedor ? (
+                      <span>{ESTADOS[p.estado]?.etiqueta || p.estado}</span>
+                    ) : (
+                      <Form.Select
+                        size="sm"
+                        aria-label={`Estado del pedido ${p.codigoSeguimiento}`}
+                        value={p.estado}
+                        onChange={(e) => handleCambiarEstado(p, e.target.value)}
+                      >
+                        {Object.entries(ESTADOS).map(([valor, meta]) => (
+                          <option key={valor} value={valor}>{meta.etiqueta}</option>
+                        ))}
+                      </Form.Select>
+                    )}
+                  </td>
+                  <td className="text-end text-nowrap">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className={!esVendedor ? 'me-2' : ''}
+                      onClick={() => setPedidoDetalle(p)}
+                    >
+                      Ver boleta
+                    </Button>
+                    {!esVendedor && (
+                      <Button variant="danger" size="sm" onClick={() => handleEliminar(p)}>
+                        Eliminar
+                      </Button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        )}
       </Card.Body>
 
-      {/* VENTANA CON EL FORMULARIO (NUEVO / EDITAR) */}
-      <Modal show={mostrarForm} onHide={() => setMostrarForm(false)} size="lg" centered>
+      {/* VENTANA CON EL DETALLE DE LA BOLETA (datos del backend) */}
+      <Modal show={!!pedidoDetalle} onHide={() => setPedidoDetalle(null)} size="lg" centered>
         <Modal.Header closeButton>
-          <Modal.Title>{usuarioEditando ? 'Editar usuario' : 'Nuevo usuario'}</Modal.Title>
+          <Modal.Title>
+            Boleta N.º {pedidoDetalle && String(pedidoDetalle.folio).padStart(6, '0')}
+          </Modal.Title>
         </Modal.Header>
-        <Modal.Body>
-          <UsuarioForm
-            key={usuarioEditando?.email || 'nuevo'}
-            usuarioInicial={usuarioEditando}
-            onGuardar={handleGuardar}
-            onCancelar={() => setMostrarForm(false)}
-          />
-        </Modal.Body>
-      </Modal>
+        {pedidoDetalle && (
+          <Modal.Body>
+            <p className="mb-1">
+              <strong>Cliente:</strong> {pedidoDetalle.cliente?.nombre} ({pedidoDetalle.cliente?.rut || 'sin RUT'})
+            </p>
+            <p className="mb-1">
+              <strong>Correo:</strong> {pedidoDetalle.cliente?.email || '—'}
+            </p>
+            <p className="mb-1">
+              <strong>Dirección de despacho:</strong> {pedidoDetalle.direccionDespacho || '—'}
+            </p>
+            <p className="mb-1">
+              <strong>Método de pago:</strong> {pedidoDetalle.metodoPago || '—'}
+            </p>
+            <p className="mb-3">
+              <strong>Fecha:</strong> {fecha(pedidoDetalle.fecha)}
+            </p>
 
-      {/* VENTANA CON EL HISTORIAL DE COMPRAS */}
-      <Modal show={!!usuarioHistorial} onHide={() => setUsuarioHistorial(null)} size="lg" centered>
-        <Modal.Header closeButton>
-          <Modal.Title>Historial de {usuarioHistorial?.nombre}</Modal.Title>
-        </Modal.Header>
-        <Modal.Body>
-          {historial.length === 0 ? (
-            <p className="text-muted mb-0">Este usuario todavía no tiene compras.</p>
-          ) : (
-            <Table responsive size="sm" className="mb-0">
-              <thead>
-                <tr>
-                  <th>Folio</th>
-                  <th>Fecha</th>
-                  <th>Productos</th>
-                  <th className="text-end">Total</th>
-                  <th>Estado</th>
-                </tr>
-              </thead>
-              <tbody>
-                {historial.map((p) => (
-                  <tr key={p.codigoSeguimiento}>
-                    <td>{String(p.folio).padStart(6, '0')}</td>
-                    <td>{new Date(p.fecha).toLocaleDateString('es-CL')}</td>
-                    <td>{p.items.map((it) => `${it.cantidad}x ${it.nombre}`).join(', ')}</td>
-                    <td className="text-end">${(p.totalPagar || 0).toLocaleString('es-CL')}</td>
-                    <td>{p.estadoNombre}</td>
+            {pedidoDetalle.items.length === 0 ? (
+              <p className="text-muted">
+                Este pedido no tiene líneas de detalle registradas en el backend.
+              </p>
+            ) : (
+              <Table responsive size="sm">
+                <thead>
+                  <tr>
+                    <th>Producto</th>
+                    <th className="text-center">Cant.</th>
+                    <th className="text-end">Precio unit.</th>
+                    <th className="text-end">Subtotal</th>
                   </tr>
-                ))}
-              </tbody>
-            </Table>
-          )}
-        </Modal.Body>
+                </thead>
+                <tbody>
+                  {pedidoDetalle.items.map((it, i) => (
+                    <tr key={i}>
+                      <td>
+                        {it.nombre}
+                        {it.dedicatoria && (
+                          <div className="text-muted small">Dedicatoria: &ldquo;{it.dedicatoria}&rdquo;</div>
+                        )}
+                      </td>
+                      <td className="text-center">{it.cantidad}</td>
+                      <td className="text-end">{clp(it.precio)}</td>
+                      <td className="text-end">{clp(it.subtotal)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            )}
+
+            <div className="text-end">
+              <div>Descuento aplicado: {pedidoDetalle.descuentoAplicado || 0} %</div>
+              <div className="fs-5">
+                <strong>Total: {clp(pedidoDetalle.totalPagar)}</strong>
+              </div>
+            </div>
+          </Modal.Body>
+        )}
       </Modal>
     </Card>
   );

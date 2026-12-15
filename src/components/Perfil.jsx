@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import usuarioService from '../services/UsuarioService';
 import { actualizarUsuario } from '../data/db';
 import {
@@ -13,13 +13,11 @@ import { calcularBeneficios } from '../utils/validations';
 
 export const Perfil = ({ usuario, onLogin, onLogout, onInvitado, avisoSesion = '' }) => {
   const [modo, setModo] = useState(avisoSesion ? 'login' : 'registro'); // 'registro' | 'login'
-  const [ultimoAvisoSesion, setUltimoAvisoSesion] = useState(avisoSesion);
   const [pestana, setPestana] = useState('datos'); // 'datos' | 'pedidos' | 'historial'
 
-  if (avisoSesion !== ultimoAvisoSesion) {
-    setUltimoAvisoSesion(avisoSesion);
+  useEffect(() => {
     if (avisoSesion) setModo('login');
-  }
+  }, [avisoSesion]);
 
   // Estados para Registro e Iniciar Sesión
   const [rut, setRut] = useState('');

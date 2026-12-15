@@ -142,7 +142,7 @@ class UsuarioService {
     try {
       const response = await axios.get(BASE_URL);
       return response.data;
-    } catch {
+    } catch (err) {
       return [];
     }
   }
@@ -151,7 +151,7 @@ class UsuarioService {
     try {
       const response = await axios.get(`${BASE_URL}/${id}`);
       return response.data;
-    } catch {
+    } catch (err) {
       return null;
     }
   }
@@ -161,7 +161,7 @@ class UsuarioService {
       const url = cupon ? `${BASE_URL}/${id}/beneficios?cupon=${encodeURIComponent(cupon)}` : `${BASE_URL}/${id}/beneficios`;
       const response = await axios.get(url);
       return response.data;
-    } catch {
+    } catch (err) {
       return null;
     }
   }
@@ -179,7 +179,7 @@ class UsuarioService {
     try {
       await axios.delete(`${BASE_URL}/${id}`);
       return { ok: true };
-    } catch {
+    } catch (err) {
       return { ok: false, error: 'Error al eliminar' };
     }
   }
