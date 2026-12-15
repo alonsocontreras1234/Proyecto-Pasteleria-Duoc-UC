@@ -13,11 +13,13 @@ import { calcularBeneficios } from '../utils/validations';
 
 export const Perfil = ({ usuario, onLogin, onLogout, onInvitado, avisoSesion = '' }) => {
   const [modo, setModo] = useState(avisoSesion ? 'login' : 'registro'); // 'registro' | 'login'
+  const [ultimoAvisoSesion, setUltimoAvisoSesion] = useState(avisoSesion);
   const [pestana, setPestana] = useState('datos'); // 'datos' | 'pedidos' | 'historial'
 
-  useEffect(() => {
+  if (avisoSesion !== ultimoAvisoSesion) {
+    setUltimoAvisoSesion(avisoSesion);
     if (avisoSesion) setModo('login');
-  }, [avisoSesion]);
+  }
 
   // Estados para Registro e Iniciar Sesión
   const [rut, setRut] = useState('');
